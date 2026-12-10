@@ -2,9 +2,11 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { useEffect, useRef, useState } from "react";
 import { isTauriRuntime } from "../../pi/transport";
 import { usePiStore } from "../../store/usePiStore";
+import { useTheme } from "../../styles/theme";
 import { isImageFilePath } from "../../utils/pathFormat";
 
 export function PromptInput() {
+  const { isVogue } = useTheme();
   const isStreaming = usePiStore((s) => s.isStreaming);
   const connectionStatus = usePiStore((s) => s.connectionStatus);
   const cwd = usePiStore((s) => s.cwd);
@@ -83,18 +85,125 @@ export function PromptInput() {
     }
   };
 
+  // =========================================================================
+  // Vogue Editorial Prompt Composer (1px hairline, generous whitespace)
+  // =========================================================================
+  if (isVogue) {
+    const sendDisabled =
+      isStreaming || disabledInput || (!text.trim() && attachedPaths.length === 0);
+
+    return (
+      <section aria-label="Prompt composer" className="shrink-0 border-t border-rule bg-surface">
+        {/* Attached File Chips Row */}
+        {attachedPaths.length > 0 && (
+          <div className="px-6 sm:px-12 py-2.5 border-b border-rule bg-surface-subtle">
+            <div className="max-w-3xl mx-auto flex flex-wrap gap-2 items-center">
+              <span className="theme-label text-ink-muted mr-1">ATTACHED</span>
+              {attachedPaths.map((p) => (
+                <span
+                  key={p}
+                  className="inline-flex items-center border border-rule bg-surface font-mono text-caption"
+                >
+                  <span className="px-2 py-0.5 border-r border-rule theme-label text-ink-muted">
+                    {isImageFilePath(p) ? "IMG" : "FILE"}
+                  </span>
+                  <span className="px-2.5 py-0.5 max-w-[260px] truncate text-ink" title={p}>
+                    {p}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={`Remove attachment ${p}`}
+                    onClick={() => setAttachedPaths((prev) => prev.filter((item) => item !== p))}
+                    className="px-2 py-0.5 border-l border-rule text-ink-muted hover:text-status-error theme-interactive"
+                    title="Remove attachment"
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="px-6 sm:px-12 py-4">
+          <div className="max-w-3xl mx-auto flex items-end gap-4">
+            <button
+              type="button"
+              onClick={() => void handleAttachFiles()}
+              disabled={disabledInput}
+              title="Attach files (images sent via prompt.images; code paths appended to prompt.message)"
+              className="h-9 px-3 border border-rule-strong bg-surface text-ink theme-label enabled:hover:border-ink enabled:hover:bg-ink enabled:hover:text-accent-ink disabled:bg-surface-subtle disabled:text-ink-muted disabled:cursor-not-allowed theme-interactive shrink-0"
+            >
+              + FILE
+            </button>
+
+            <div className="flex-1 min-w-0 border-b border-rule-strong focus-within:border-ink theme-interactive">
+              <label htmlFor="prompt-textarea" className="sr-only">
+                Prompt for Pi coding agent
+              </label>
+              <textarea
+                id="prompt-textarea"
+                ref={textareaRef}
+                rows={2}
+                value={text}
+                disabled={disabledInput}
+                onChange={(e) => setText(e.target.value)}
+                onKeyDown={handleKeyDown}
+                placeholder="Write a prompt for Pi… (⌘↩ to send, ⌘. or Esc to abort)"
+                className="w-full block resize-none bg-surface text-ink placeholder:text-ink-muted disabled:text-ink-muted py-1.5 text-body font-ui leading-[22px] focus-visible:outline-none overflow-y-auto"
+              />
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={sendDisabled}
+                onClick={() => void handleSubmit()}
+                title="Send prompt (⌘↩)"
+                className={`h-9 px-4 border theme-label theme-interactive flex items-center gap-2 ${
+                  sendDisabled
+                    ? "border-rule bg-surface-subtle text-ink-muted cursor-not-allowed"
+                    : "border-ink bg-ink text-accent-ink hover:bg-accent hover:border-accent"
+                }`}
+              >
+                <span>SEND</span>
+                <span className="font-mono text-label tracking-normal opacity-80">⌘↩</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={!isStreaming}
+                onClick={() => void abort()}
+                title="Abort active run (⌘. or Esc)"
+                className={`h-9 px-3 border theme-label theme-interactive ${
+                  isStreaming
+                    ? "border-status-error bg-surface text-status-error hover:bg-status-error hover:text-status-error-ink"
+                    : "border-rule bg-surface text-ink-muted cursor-not-allowed"
+                }`}
+              >
+                ABORT
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+    );
+  }
+
+  // =========================================================================
+  // Bauhaus 1923 Prompt Composer (Preserved via Semantic Tokens)
+  // =========================================================================
   return (
-    <section aria-label="Prompt composer" className="shrink-0 border-t-2 border-line-strong bg-paper">
-      {/* Attached File Chips Row */}
+    <section aria-label="Prompt composer" className="shrink-0 border-t-2 border-rule-strong bg-surface">
       {attachedPaths.length > 0 && (
-        <div className="px-4 py-2 border-b border-line bg-surface flex flex-wrap gap-2 items-center">
-          <span className="bauhaus-label text-label text-ink-soft mr-1">ATTACHED</span>
+        <div className="px-4 py-2 border-b border-rule bg-surface-subtle flex flex-wrap gap-2 items-center">
+          <span className="theme-label text-ink-soft mr-1">ATTACHED</span>
           {attachedPaths.map((p) => (
             <span
               key={p}
-              className="inline-flex items-center border border-line bg-elevated font-mono text-caption"
+              className="inline-flex items-center border border-rule bg-surface-elevated font-mono text-caption"
             >
-              <span className="px-1.5 py-0.5 bg-jet text-accent-ink bauhaus-label text-label">
+              <span className="px-1.5 py-0.5 bg-ink text-accent-ink theme-label">
                 {isImageFilePath(p) ? "IMG" : "FILE"}
               </span>
               <span className="px-2 py-0.5 max-w-[260px] truncate" title={p}>
@@ -104,7 +213,7 @@ export function PromptInput() {
                 type="button"
                 aria-label={`Remove attachment ${p}`}
                 onClick={() => setAttachedPaths((prev) => prev.filter((item) => item !== p))}
-                className="px-1.5 py-0.5 border-l border-line hover:bg-red hover:text-accent-ink bauhaus-interactive font-bold"
+                className="px-1.5 py-0.5 border-l border-rule hover:bg-status-error hover:text-status-error-ink theme-interactive font-bold"
                 title="Remove attachment"
               >
                 ×
@@ -114,22 +223,21 @@ export function PromptInput() {
         </div>
       )}
 
-      {/* Main Input Grid */}
       <div className="flex items-stretch">
-        {/* Left Attach Button Column */}
         <button
           type="button"
           onClick={() => void handleAttachFiles()}
           disabled={disabledInput}
           title="Attach files (images sent via prompt.images; code paths appended to prompt.message)"
-          className="px-3 sm:px-3.5 border-r-2 border-line-strong bg-paper text-jet bauhaus-label text-label enabled:hover:bg-jet enabled:hover:text-accent-ink disabled:bg-surface disabled:text-ink-muted disabled:cursor-not-allowed bauhaus-interactive shrink-0 flex flex-col items-center justify-center gap-0.5"
+          className="px-3 sm:px-3.5 border-r-2 border-rule-strong bg-surface text-ink theme-label enabled:hover:bg-ink enabled:hover:text-accent-ink disabled:bg-surface-subtle disabled:text-ink-muted disabled:cursor-not-allowed theme-interactive shrink-0 flex flex-col items-center justify-center gap-0.5"
         >
-          <span className="text-h3 leading-none" aria-hidden="true">+</span>
+          <span className="text-h3 leading-none" aria-hidden="true">
+            +
+          </span>
           <span>FILE</span>
         </button>
 
-        {/* Auto-growing Prompt Textarea */}
-        <div className="flex-1 min-w-0 bg-elevated">
+        <div className="flex-1 min-w-0 bg-surface-elevated">
           <label htmlFor="prompt-textarea" className="sr-only">
             Prompt for Pi coding agent
           </label>
@@ -142,21 +250,20 @@ export function PromptInput() {
             onChange={(e) => setText(e.target.value)}
             onKeyDown={handleKeyDown}
             placeholder="Write a prompt for Pi… (⌘↩ to send, ⌘. or Esc to abort, paste code freely)"
-            className="w-full block resize-none bg-elevated text-jet placeholder:text-ink-muted disabled:bg-surface disabled:text-ink-muted px-4 py-2.5 text-body font-sans leading-[22px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue overflow-y-auto"
+            className="w-full block resize-none bg-surface-elevated text-ink placeholder:text-ink-muted disabled:bg-surface-subtle disabled:text-ink-muted px-4 py-2.5 text-body font-ui leading-[22px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent overflow-y-auto"
           />
         </div>
 
-        {/* Action Buttons Column: SEND (blue) & ABORT (red) */}
-        <div className="border-l-2 border-line-strong flex items-stretch shrink-0">
+        <div className="border-l-2 border-rule-strong flex items-stretch shrink-0">
           <button
             type="button"
             disabled={isStreaming || disabledInput || (!text.trim() && attachedPaths.length === 0)}
             onClick={() => void handleSubmit()}
             title="Send prompt (⌘↩)"
-            className={`w-20 sm:w-24 px-2 sm:px-3 bauhaus-label text-caption border-r-2 border-line-strong bauhaus-interactive flex flex-col items-center justify-center ${
+            className={`w-20 sm:w-24 px-2 sm:px-3 theme-label text-caption border-r-2 border-rule-strong theme-interactive flex flex-col items-center justify-center ${
               isStreaming || disabledInput || (!text.trim() && attachedPaths.length === 0)
-                ? "bg-surface text-ink-muted cursor-not-allowed"
-                : "bg-blue text-accent-ink hover:bg-jet hover:text-accent-ink"
+                ? "bg-surface-subtle text-ink-muted cursor-not-allowed"
+                : "bg-accent text-accent-ink hover:bg-ink hover:text-accent-ink"
             }`}
           >
             <span>SEND</span>
@@ -168,10 +275,10 @@ export function PromptInput() {
             disabled={!isStreaming}
             onClick={() => void abort()}
             title="Abort active run (⌘. or Esc)"
-            className={`w-20 sm:w-24 px-2 sm:px-3 bauhaus-label text-caption bauhaus-interactive flex flex-col items-center justify-center ${
+            className={`w-20 sm:w-24 px-2 sm:px-3 theme-label text-caption theme-interactive flex flex-col items-center justify-center ${
               isStreaming
-                ? "bg-red text-accent-ink hover:bg-jet hover:text-accent-ink"
-                : "bg-surface text-ink-muted cursor-not-allowed"
+                ? "bg-status-error text-status-error-ink hover:bg-ink hover:text-accent-ink"
+                : "bg-surface-subtle text-ink-muted cursor-not-allowed"
             }`}
           >
             <span>ABORT</span>

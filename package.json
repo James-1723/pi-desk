@@ -11,6 +11,8 @@
     "tauri": "tauri"
   },
   "dependencies": {
+    "@fontsource/bodoni-moda": "^5.3.1",
+    "@fontsource/inter": "^5.3.1",
     "@fontsource/jetbrains-mono": "^5.2.5",
     "@fontsource/space-grotesk": "^5.2.5",
     "@tauri-apps/api": "^2.5.0",

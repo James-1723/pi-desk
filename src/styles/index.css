@@ -1,3 +1,13 @@
+@import "@fontsource/bodoni-moda/400.css";
+@import "@fontsource/bodoni-moda/400-italic.css";
+@import "@fontsource/bodoni-moda/500.css";
+@import "@fontsource/bodoni-moda/500-italic.css";
+@import "@fontsource/bodoni-moda/600.css";
+@import "@fontsource/bodoni-moda/600-italic.css";
+@import "@fontsource/inter/400.css";
+@import "@fontsource/inter/400-italic.css";
+@import "@fontsource/inter/500.css";
+@import "@fontsource/inter/500-italic.css";
 @import "@fontsource/space-grotesk/400.css";
 @import "@fontsource/space-grotesk/500.css";
 @import "@fontsource/space-grotesk/700.css";
@@ -10,38 +20,69 @@
 @tailwind utilities;
 
 /* ============================================================================
- * Tasteboard Design Tokens — Bauhaus Poster 1923 (Luther Pi Desk)
- * Feels: Constructivist archival paper workbench with 1–2px jet grid rules,
- * zero radii/shadows, primary Bauhaus accents, and crisp mechanical motion.
- * Contrast: All ink/surface and accent/ink pairs verified >= 4.5:1 (WCAG AA).
+ * Theme System — Semantic CSS Variables
+ * Default: [data-theme="vogue"] (Vogue Editorial)
+ * Strictly 3 hues: Ivory (#FAF8F5), Jet (#0C0C0C + opacities), Crimson (#B91C1C).
+ * Zero radii, zero shadows, zero gradients, 1px hairline rules throughout.
  * ============================================================================ */
-:root {
-  /* Surfaces */
-  --taste-ground: #F3EFE2;
-  --taste-surface: #EAE4D3;
-  --taste-elevated: #FAF7EE;
+:root,
+[data-theme="vogue"] {
+  /* Required semantic tokens */
+  --surface: #FAF8F5;
+  --ink: #0C0C0C;
+  --accent: #B91C1C;
+  --rule: rgba(12, 12, 12, 0.15);
+  --status-running: #0C0C0C;
+  --status-success: #0C0C0C;
+  --status-error: #B91C1C;
+  --font-display: "Bodoni Moda", Georgia, serif;
+  --font-ui: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "JetBrains Mono", monospace;
 
-  /* Ink & borders */
-  --taste-ink: #111111;
-  --taste-ink-soft: #2E2C27;
-  --taste-ink-muted: #57534A;
-  --taste-line: #111111;
-  --taste-line-strong: #111111;
+  /* Derived opacity steps (strictly Ivory / Jet opacity / Crimson) */
+  --surface-subtle: rgba(12, 12, 12, 0.03);
+  --surface-elevated: #FAF8F5;
+  --ink-soft: rgba(12, 12, 12, 0.72);
+  --ink-muted: rgba(12, 12, 12, 0.60);
+  --rule-strong: rgba(12, 12, 12, 0.30);
+  --accent-ink: #FAF8F5;
+  --accent-soft: rgba(12, 12, 12, 0.05);
+  --status-running-ink: #FAF8F5;
+  --status-success-ink: #FAF8F5;
+  --status-error-ink: #FAF8F5;
+  --theme-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --theme-dur: 160ms;
+}
 
-  /* Accent & Bauhaus primary status colors */
-  --taste-accent: #1D4ED8;
-  --taste-accent-ink: #FAF7EE;
-  --taste-accent-soft: #DCE4F5;
-  --taste-danger: #C21F1F;
-  --taste-warn: #F4B400;
+/* ============================================================================
+ * Legacy Theme — [data-theme="bauhaus"] (Bauhaus Poster 1923)
+ * ============================================================================ */
+[data-theme="bauhaus"] {
+  /* Required semantic tokens */
+  --surface: #F3EFE2;
+  --ink: #111111;
+  --accent: #1D4ED8;
+  --rule: #111111;
+  --status-running: #F4B400;
+  --status-success: #1D4ED8;
+  --status-error: #C21F1F;
+  --font-display: "Space Grotesk", sans-serif;
+  --font-ui: "Space Grotesk", sans-serif;
+  --font-mono: "JetBrains Mono", monospace;
 
-  /* Type, radii & motion */
-  --taste-sans: "Space Grotesk", sans-serif;
-  --taste-mono: "JetBrains Mono", monospace;
-  --taste-radius-control: 0px;
-  --taste-radius-panel: 0px;
-  --taste-ease: cubic-bezier(0.2, 0, 0, 1);
-  --taste-dur: 120ms;
+  /* Bauhaus surface & contrast helpers */
+  --surface-subtle: #EAE4D3;
+  --surface-elevated: #FAF7EE;
+  --ink-soft: #2E2C27;
+  --ink-muted: #57534A;
+  --rule-strong: #111111;
+  --accent-ink: #FAF7EE;
+  --accent-soft: #DCE4F5;
+  --status-running-ink: #111111;
+  --status-success-ink: #FAF7EE;
+  --status-error-ink: #FAF7EE;
+  --theme-ease: cubic-bezier(0.2, 0, 0, 1);
+  --theme-dur: 120ms;
 }
 
 @layer base {
@@ -52,9 +93,9 @@
     width: 100%;
     margin: 0;
     padding: 0;
-    background-color: var(--taste-ground);
-    color: var(--taste-ink);
-    font-family: var(--taste-sans);
+    background-color: var(--surface);
+    color: var(--ink);
+    font-family: var(--font-ui);
     font-size: 14px;
   }
 
@@ -62,137 +103,237 @@
     box-sizing: border-box;
   }
 
-  /* Accessible Bauhaus focus ring across all interactive elements */
   a:focus-visible,
   button:focus-visible,
   input:focus-visible,
   textarea:focus-visible,
   select:focus-visible,
   [tabindex]:focus-visible {
-    outline: 2px solid var(--taste-accent);
+    outline: 1px solid var(--accent);
+    outline-offset: -1px;
+  }
+
+  [data-theme="bauhaus"] a:focus-visible,
+  [data-theme="bauhaus"] button:focus-visible,
+  [data-theme="bauhaus"] input:focus-visible,
+  [data-theme="bauhaus"] textarea:focus-visible,
+  [data-theme="bauhaus"] select:focus-visible,
+  [data-theme="bauhaus"] [tabindex]:focus-visible {
+    outline: 2px solid var(--accent);
     outline-offset: -2px;
   }
 
-  /* Tabular numerals for monospace metrics and telemetry */
   code,
   pre,
   .font-mono {
     font-variant-numeric: tabular-nums;
   }
 
-  /* Crisp Bauhaus scrollbars — strictly square, solid jet on paper */
+  /* Vogue Editorial hairline scrollbars */
   ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: var(--surface);
+    border-left: 1px solid var(--rule);
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: var(--rule-strong);
+    border-radius: 0px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--ink);
+  }
+
+  ::-webkit-scrollbar-corner {
+    background: var(--surface);
+  }
+
+  /* Bauhaus solid square scrollbars */
+  [data-theme="bauhaus"] ::-webkit-scrollbar {
     width: 8px;
     height: 8px;
   }
 
-  ::-webkit-scrollbar-track {
-    background: var(--taste-surface);
-    border-left: 1px solid var(--taste-line);
+  [data-theme="bauhaus"] ::-webkit-scrollbar-track {
+    background: var(--surface-subtle);
+    border-left: 1px solid var(--rule);
   }
 
-  ::-webkit-scrollbar-thumb {
-    background: var(--taste-ink);
-    border-radius: var(--taste-radius-control);
+  [data-theme="bauhaus"] ::-webkit-scrollbar-thumb {
+    background: var(--ink);
+    border-radius: 0px;
   }
 
-  ::-webkit-scrollbar-corner {
-    background: var(--taste-ink);
+  [data-theme="bauhaus"] ::-webkit-scrollbar-corner {
+    background: var(--ink);
   }
 }
 
-.bauhaus-label {
-  font-family: var(--taste-sans);
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+/* ============================================================================
+ * Theme-Aware Typographic & Interactive Primitives
+ * Placed inside @layer components so Tailwind utilities (e.g. absolute) win.
+ * ============================================================================ */
+@layer components {
+  .theme-label {
+    font-family: var(--font-ui);
+    font-size: 11px;
+    line-height: 1.2;
+    font-weight: 500;
+    text-transform: uppercase;
+    letter-spacing: 0.18em;
+  }
+
+  [data-theme="bauhaus"] .theme-label {
+    font-weight: 700;
+    letter-spacing: 0.04em;
+  }
+
+  .theme-heading {
+    font-family: var(--font-display);
+    font-weight: 400;
+    text-transform: none;
+    letter-spacing: -0.015em;
+  }
+
+  [data-theme="bauhaus"] .theme-heading {
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: -0.03em;
+  }
+
+  .theme-interactive {
+    transition-property: background-color, color, border-color, opacity;
+    transition-duration: var(--theme-dur);
+    transition-timing-function: var(--theme-ease);
+  }
+
+  [data-theme="bauhaus"] .theme-interactive:active:not(:disabled) {
+    transform: translateY(1px);
+  }
+
+  /* Editorial 1px hairline running progress bar */
+  .editorial-hairline-track {
+    position: relative;
+    height: 1px;
+    width: 100%;
+    background-color: var(--rule);
+    overflow: hidden;
+  }
+
+  .editorial-hairline-bar {
+    position: absolute;
+    inset-block: 0;
+    left: 0;
+    width: 38%;
+    background-color: var(--status-running);
+    animation: editorial-hairline 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  }
 }
 
-.bauhaus-heading {
-  font-family: var(--taste-sans);
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: -0.03em;
-}
-
-.bauhaus-interactive {
-  transition-property: background-color, color, border-color;
-  transition-duration: var(--taste-dur);
-  transition-timing-function: var(--taste-ease);
-}
-
-.bauhaus-interactive:active:not(:disabled) {
-  transform: translateY(1px);
-}
-
-/* Monochrome Bauhaus override for Shiki code blocks on surface paper */
-.bauhaus-shiki pre {
+/* Shiki code blocks — strictly theme tokens; zero foreign hues in Vogue */
+.theme-shiki pre {
   margin: 0;
-  padding: 12px 14px;
-  background-color: var(--taste-surface) !important;
-  color: var(--taste-ink) !important;
-  font-family: var(--taste-mono);
+  padding: 14px 16px;
+  background-color: var(--surface-subtle) !important;
+  color: var(--ink) !important;
+  font-family: var(--font-mono);
   font-size: 13px;
-  line-height: 1.5;
+  line-height: 1.55;
   overflow-x: auto;
-  border-radius: var(--taste-radius-control);
+  border-radius: 0px;
 }
 
-.bauhaus-shiki code {
-  font-family: var(--taste-mono);
+[data-theme="vogue"] .theme-shiki pre span {
+  color: var(--ink) !important;
+}
+
+.theme-shiki code {
+  font-family: var(--font-mono);
   font-size: 13px;
 }
 
-.bauhaus-markdown p {
-  margin: 0 0 0.65rem 0;
+/* Markdown typography */
+.theme-markdown p {
+  margin: 0 0 0.85rem 0;
 }
 
-.bauhaus-markdown p:last-child {
+.theme-markdown p:last-child {
   margin-bottom: 0;
 }
 
-.bauhaus-markdown ul,
-.bauhaus-markdown ol {
-  margin: 0.4rem 0 0.65rem 1.25rem;
+.theme-markdown ul,
+.theme-markdown ol {
+  margin: 0.45rem 0 0.85rem 1.25rem;
   padding: 0;
 }
 
-.bauhaus-markdown ul {
+.theme-markdown ul {
+  list-style-type: disc;
+}
+
+[data-theme="bauhaus"] .theme-markdown ul {
   list-style-type: square;
 }
 
-.bauhaus-markdown ol {
+.theme-markdown ol {
   list-style-type: decimal;
 }
 
-.bauhaus-markdown blockquote {
-  border-left: 3px solid var(--taste-line-strong);
-  padding-left: 0.75rem;
-  margin: 0.5rem 0;
-  color: var(--taste-ink-soft);
+.theme-markdown blockquote {
+  border-left: 1px solid var(--ink);
+  padding-left: 1rem;
+  margin: 0.75rem 0;
+  color: var(--ink-soft);
+  font-style: italic;
 }
 
-.bauhaus-markdown table {
+[data-theme="bauhaus"] .theme-markdown blockquote {
+  border-left: 3px solid var(--rule-strong);
+  padding-left: 0.75rem;
+  font-style: normal;
+}
+
+.theme-markdown table {
   width: 100%;
   border-collapse: collapse;
-  margin: 0.6rem 0;
+  margin: 0.8rem 0;
   font-size: 13px;
 }
 
-.bauhaus-markdown th,
-.bauhaus-markdown td {
-  border: 1px solid var(--taste-line);
-  padding: 4px 8px;
+.theme-markdown th,
+.theme-markdown td {
+  border-top: 1px solid var(--rule);
+  border-bottom: 1px solid var(--rule);
+  padding: 6px 10px;
   text-align: left;
 }
 
-.bauhaus-markdown th {
-  background-color: var(--taste-ink);
-  color: var(--taste-accent-ink);
-  font-weight: 700;
+.theme-markdown th {
+  font-family: var(--font-ui);
+  font-weight: 500;
   text-transform: uppercase;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.18em;
   font-size: 11px;
+  color: var(--ink-muted);
+  border-bottom: 1px solid var(--ink);
+}
+
+[data-theme="bauhaus"] .theme-markdown th,
+[data-theme="bauhaus"] .theme-markdown td {
+  border: 1px solid var(--rule);
+  padding: 4px 8px;
+}
+
+[data-theme="bauhaus"] .theme-markdown th {
+  background-color: var(--ink);
+  color: var(--accent-ink);
+  font-weight: 700;
+  letter-spacing: 0.04em;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -210,7 +351,13 @@
     opacity: 1 !important;
   }
 
-  .bauhaus-interactive:active:not(:disabled) {
+  .editorial-hairline-bar {
+    animation: none !important;
+    width: 100%;
+    transform: none;
+  }
+
+  [data-theme="bauhaus"] .theme-interactive:active:not(:disabled) {
     transform: none !important;
   }
 }

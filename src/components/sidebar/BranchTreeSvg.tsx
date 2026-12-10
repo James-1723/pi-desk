@@ -1,4 +1,5 @@
 import type { SessionTreeNode } from "../../pi/protocol";
+import { useTheme } from "../../styles/theme";
 
 interface BranchTreeSvgProps {
   tree: SessionTreeNode[];
@@ -90,8 +91,6 @@ function layoutTree(roots: SessionTreeNode[], leafId: string | null): Positioned
       isBranchPoint: node.children.length > 1,
     });
 
-    // Place active-path child in the same lane so the primary line stays straight,
-    // and push side branches to new lanes to the right.
     const sortedChildren = [...node.children].sort((a, b) => {
       const aActive = activeIds.has(a.entry.id) ? 0 : 1;
       const bActive = activeIds.has(b.entry.id) ? 0 : 1;
@@ -113,43 +112,187 @@ function layoutTree(roots: SessionTreeNode[], leafId: string | null): Positioned
 }
 
 export function BranchTreeSvg({ tree, leafId }: BranchTreeSvgProps) {
+  const { isVogue } = useTheme();
   const nodes = layoutTree(tree, leafId);
 
   if (nodes.length === 0) {
+    if (isVogue) {
+      return (
+        <div className="py-5 border-t border-b border-rule">
+          <div className="theme-label text-ink-muted mb-1.5">EMPTY TREE</div>
+          <p className="text-caption text-ink-soft leading-relaxed m-0">
+            Send a prompt to begin the session tree. Entries are read via{" "}
+            <span className="font-mono text-ink">get_tree</span>.
+          </p>
+        </div>
+      );
+    }
+
     return (
-      <div className="p-4 border border-line bg-elevated">
-        <div className="bauhaus-label text-label mb-1">EMPTY SESSION TREE</div>
+      <div className="p-4 border border-rule bg-surface-elevated">
+        <div className="theme-label mb-1">EMPTY SESSION TREE</div>
         <p className="font-mono text-caption text-ink-soft leading-snug">
           Send a prompt to create the root entry. Entries are read via RPC{" "}
-          <span className="font-bold text-jet">get_tree</span>.
+          <span className="font-bold text-ink">get_tree</span>.
         </p>
       </div>
     );
   }
 
-  const ROW_H = 44;
-  const LANE_W = 22;
-  const PAD_X = 18;
-  const PAD_Y = 20;
+  const ROW_H = isVogue ? 48 : 44;
+  const LANE_W = isVogue ? 20 : 22;
+  const PAD_X = 16;
+  const PAD_Y = 22;
   const maxLane = Math.max(...nodes.map((n) => n.lane), 0);
-  const graphWidth = PAD_X * 2 + (maxLane + 1) * LANE_W + 12;
+  const graphWidth = PAD_X * 2 + (maxLane + 1) * LANE_W + 6;
   const svgHeight = PAD_Y * 2 + nodes.length * ROW_H;
 
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const nodeX = (lane: number) => PAD_X + lane * LANE_W;
   const nodeY = (row: number) => PAD_Y + row * ROW_H;
 
+  // =========================================================================
+  // Vogue Editorial Hairline Branch Tree
+  // - 1px hairline connectors
+  // - 1px hairline hollow circles for nodes
+  // - Crimson solid dot for current active branch
+  // =========================================================================
+  if (isVogue) {
+    return (
+      <div className="relative select-none">
+        <div className="flex items-start">
+          <svg
+            width={graphWidth}
+            height={svgHeight}
+            className="shrink-0 block"
+            aria-label="Session branch tree"
+          >
+            {/* 1px hairline orthogonal connectors */}
+            {nodes.map((node) => {
+              if (!node.parentId) return null;
+              const parent = byId.get(node.parentId);
+              if (!parent) return null;
+              const x1 = nodeX(parent.lane);
+              const y1 = nodeY(parent.row);
+              const x2 = nodeX(node.lane);
+              const y2 = nodeY(node.row);
+              const isActiveEdge = parent.isActivePath && node.isActivePath;
+
+              const points =
+                x1 === x2
+                  ? `${x1},${y1} ${x2},${y2}`
+                  : `${x1},${y1} ${x2},${y1} ${x2},${y2}`;
+
+              return (
+                <polyline
+                  key={`edge-${parent.id}-${node.id}`}
+                  points={points}
+                  fill="none"
+                  stroke={isActiveEdge ? "var(--ink)" : "var(--rule-strong)"}
+                  strokeWidth={1}
+                />
+              );
+            })}
+
+            {/* Nodes: 1px hairline hollow circle; current branch uses Crimson solid dot */}
+            {nodes.map((node) => {
+              const cx = nodeX(node.lane);
+              const cy = nodeY(node.row);
+
+              if (node.isActivePath) {
+                return (
+                  <g key={`node-${node.id}`}>
+                    {node.isLeaf && (
+                      <circle
+                        cx={cx}
+                        cy={cy}
+                        r={7.5}
+                        fill="var(--surface)"
+                        stroke="var(--accent)"
+                        strokeWidth={1}
+                      />
+                    )}
+                    <circle
+                      cx={cx}
+                      cy={cy}
+                      r={node.isLeaf ? 4 : 3.5}
+                      fill="var(--accent)"
+                    />
+                  </g>
+                );
+              }
+
+              return (
+                <circle
+                  key={`node-${node.id}`}
+                  cx={cx}
+                  cy={cy}
+                  r={4.5}
+                  fill="var(--surface)"
+                  stroke="var(--ink)"
+                  strokeWidth={1}
+                />
+              );
+            })}
+          </svg>
+
+          {/* Editorial node labels separated by 1px hairlines */}
+          <div className="flex-1 min-w-0 pt-[2px]">
+            {nodes.map((node) => (
+              <button
+                key={`label-${node.id}`}
+                type="button"
+                disabled
+                title="In-place branch navigation (navigateTree) is not exposed in Pi RPC mode; get_tree is read-only. Use fork or switch_session instead."
+                style={{ height: `${ROW_H}px` }}
+                className="w-full text-left pl-1.5 pr-1 flex flex-col justify-center gap-0.5 border-b border-rule cursor-not-allowed bg-surface"
+              >
+                <div className="flex items-center justify-between gap-1.5">
+                  <span
+                    className={`theme-label truncate ${
+                      node.isLeaf
+                        ? "text-accent"
+                        : node.isActivePath
+                          ? "text-ink"
+                          : "text-ink-muted"
+                    }`}
+                  >
+                    {node.role}
+                    {node.label ? ` · ${node.label}` : ""}
+                  </span>
+                  {node.isLeaf && (
+                    <span className="font-display italic text-[11px] text-accent shrink-0">
+                      current
+                    </span>
+                  )}
+                </div>
+                <span
+                  className={`font-mono text-label truncate block leading-tight ${
+                    node.isActivePath ? "text-ink-soft" : "text-ink-muted"
+                  }`}
+                >
+                  {node.preview}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // Bauhaus 1923 Branch Tree (Preserved via Semantic Tokens)
+  // =========================================================================
   return (
     <div className="relative select-none">
       <div className="flex items-start">
-        {/* Orthogonal SVG graph column */}
         <svg
           width={graphWidth}
           height={svgHeight}
           className="shrink-0 block"
           aria-label="Session branch tree"
         >
-          {/* Orthogonal right-angle polylines */}
           {nodes.map((node) => {
             if (!node.parentId) return null;
             const parent = byId.get(node.parentId);
@@ -159,10 +302,9 @@ export function BranchTreeSvg({ tree, leafId }: BranchTreeSvgProps) {
             const x2 = nodeX(node.lane);
             const y2 = nodeY(node.row);
             const isActiveEdge = parent.isActivePath && node.isActivePath;
-            const stroke = isActiveEdge ? "var(--taste-accent)" : "var(--taste-ink)";
+            const stroke = isActiveEdge ? "var(--accent)" : "var(--ink)";
             const strokeWidth = isActiveEdge ? 2.5 : 1.5;
 
-            // Strict 90-degree orthogonal connector
             const points =
               x1 === x2
                 ? `${x1},${y1} ${x2},${y2}`
@@ -179,12 +321,11 @@ export function BranchTreeSvg({ tree, leafId }: BranchTreeSvgProps) {
             );
           })}
 
-          {/* Geometric nodes: squares for USER / branch points, circles for ASSISTANT */}
           {nodes.map((node) => {
             const cx = nodeX(node.lane);
             const cy = nodeY(node.row);
-            const fill = node.isActivePath ? "var(--taste-accent)" : "var(--taste-elevated)";
-            const stroke = "var(--taste-ink)";
+            const fill = node.isActivePath ? "var(--accent)" : "var(--surface-elevated)";
+            const stroke = "var(--ink)";
 
             if (node.role === "USER" || node.isBranchPoint) {
               const size = node.isLeaf ? 12 : 10;
@@ -216,7 +357,6 @@ export function BranchTreeSvg({ tree, leafId }: BranchTreeSvgProps) {
           })}
         </svg>
 
-        {/* Aligned node labels column (explicitly disabled for in-place switching per Pi RPC spec) */}
         <div className="flex-1 min-w-0 pt-[6px]">
           {nodes.map((node) => (
             <button
@@ -225,21 +365,21 @@ export function BranchTreeSvg({ tree, leafId }: BranchTreeSvgProps) {
               disabled
               title="In-place branch navigation (navigateTree) is not exposed in Pi RPC mode; get_tree is read-only. Use fork or switch_session instead."
               style={{ height: `${ROW_H}px` }}
-              className={`w-full text-left px-2 flex flex-col justify-center border-b border-line cursor-not-allowed ${
+              className={`w-full text-left px-2 flex flex-col justify-center border-b border-rule cursor-not-allowed ${
                 node.isLeaf
-                  ? "bg-blue text-accent-ink"
+                  ? "bg-accent text-accent-ink"
                   : node.isActivePath
-                    ? "bg-accent-soft text-jet font-medium"
-                    : "bg-surface text-ink-muted"
+                    ? "bg-accent-soft text-ink font-medium"
+                    : "bg-surface-subtle text-ink-muted"
               }`}
             >
               <div className="flex items-center justify-between gap-1">
-                <span className="bauhaus-label text-label truncate">
+                <span className="theme-label truncate">
                   {node.role}
                   {node.label ? ` · ${node.label}` : ""}
                 </span>
                 {node.isLeaf && (
-                  <span className="px-1 bg-elevated text-jet bauhaus-label text-label shrink-0">
+                  <span className="px-1 bg-surface-elevated text-ink theme-label shrink-0">
                     LEAF
                   </span>
                 )}

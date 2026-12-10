@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { createHighlighter, type Highlighter } from "shiki";
+import { useTheme } from "../../styles/theme";
 
 const PRELOADED_LANGS = [
   "typescript",
@@ -39,6 +40,7 @@ interface ShikiCodeBlockProps {
 }
 
 function ShikiCodeBlock({ language, code }: ShikiCodeBlockProps) {
+  const { isVogue } = useTheme();
   const [html, setHtml] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
@@ -72,27 +74,50 @@ function ShikiCodeBlock({ language, code }: ShikiCodeBlockProps) {
     setTimeout(() => setCopied(false), 1200);
   };
 
+  if (isVogue) {
+    return (
+      <div className="my-4 border-t border-b border-rule bg-surface">
+        <div className="px-4 py-2 border-b border-rule flex items-center justify-between">
+          <span className="theme-label text-ink-muted">
+            {language ? language.toUpperCase() : "CODE"}
+          </span>
+          <button
+            type="button"
+            onClick={handleCopy}
+            className="theme-label text-ink-soft hover:text-accent theme-interactive"
+          >
+            {copied ? "COPIED" : "COPY"}
+          </button>
+        </div>
+        {html ? (
+          <div className="theme-shiki" dangerouslySetInnerHTML={{ __html: html }} />
+        ) : (
+          <pre className="m-0 p-4 font-mono text-mono bg-surface-subtle text-ink overflow-x-auto">
+            <code>{code}</code>
+          </pre>
+        )}
+      </div>
+    );
+  }
+
   return (
-    <div className="my-2.5 border-2 border-line-strong bg-surface">
-      <div className="px-3 py-1 bg-jet text-accent-ink flex items-center justify-between">
-        <span className="bauhaus-label text-label">
+    <div className="my-2.5 border-2 border-rule-strong bg-surface-subtle">
+      <div className="px-3 py-1 bg-ink text-accent-ink flex items-center justify-between">
+        <span className="theme-label">
           {language ? language.toUpperCase() : "CODE"}
         </span>
         <button
           type="button"
           onClick={handleCopy}
-          className="px-1.5 py-0.5 bg-elevated text-jet bauhaus-label text-label hover:bg-blue hover:text-accent-ink bauhaus-interactive"
+          className="px-1.5 py-0.5 bg-surface-elevated text-ink theme-label hover:bg-accent hover:text-accent-ink theme-interactive"
         >
           {copied ? "COPIED" : "COPY"}
         </button>
       </div>
       {html ? (
-        <div
-          className="bauhaus-shiki"
-          dangerouslySetInnerHTML={{ __html: html }}
-        />
+        <div className="theme-shiki" dangerouslySetInnerHTML={{ __html: html }} />
       ) : (
-        <pre className="m-0 p-3 font-mono text-mono bg-surface text-jet overflow-x-auto">
+        <pre className="m-0 p-3 font-mono text-mono bg-surface-subtle text-ink overflow-x-auto">
           <code>{code}</code>
         </pre>
       )}
@@ -105,8 +130,10 @@ interface MarkdownRendererProps {
 }
 
 export function MarkdownRenderer({ content }: MarkdownRendererProps) {
+  const { isVogue } = useTheme();
+
   return (
-    <div className="bauhaus-markdown text-body text-jet break-words">
+    <div className="theme-markdown text-body text-ink break-words">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         components={{
@@ -116,7 +143,13 @@ export function MarkdownRenderer({ content }: MarkdownRendererProps) {
             const isBlock = Boolean(match) || raw.includes("\n");
             if (!isBlock) {
               return (
-                <code className="px-1 py-0.5 border border-line bg-surface font-mono text-caption">
+                <code
+                  className={
+                    isVogue
+                      ? "px-1.5 py-0.5 bg-surface-subtle border-b border-rule font-mono text-caption text-ink"
+                      : "px-1 py-0.5 border border-rule bg-surface-subtle font-mono text-caption"
+                  }
+                >
                   {children}
                 </code>
               );
@@ -127,13 +160,13 @@ export function MarkdownRenderer({ content }: MarkdownRendererProps) {
             return <>{children}</>;
           },
           h1({ children }) {
-            return <h1 className="bauhaus-heading text-h1 mt-3 mb-2">{children}</h1>;
+            return <h1 className="theme-heading text-h1 mt-4 mb-2">{children}</h1>;
           },
           h2({ children }) {
-            return <h2 className="bauhaus-heading text-h2 mt-3 mb-1.5">{children}</h2>;
+            return <h2 className="theme-heading text-h2 mt-3.5 mb-1.5">{children}</h2>;
           },
           h3({ children }) {
-            return <h3 className="bauhaus-heading text-h3 mt-2.5 mb-1">{children}</h3>;
+            return <h3 className="theme-heading text-h3 mt-3 mb-1">{children}</h3>;
           },
           a({ href, children }) {
             return (
@@ -141,7 +174,11 @@ export function MarkdownRenderer({ content }: MarkdownRendererProps) {
                 href={href}
                 target="_blank"
                 rel="noreferrer"
-                className="text-blue underline decoration-2 underline-offset-2 hover:bg-blue hover:text-accent-ink bauhaus-interactive"
+                className={
+                  isVogue
+                    ? "text-ink underline decoration-1 underline-offset-4 hover:text-accent hover:decoration-accent theme-interactive"
+                    : "text-accent underline decoration-2 underline-offset-2 hover:bg-accent hover:text-accent-ink theme-interactive"
+                }
               >
                 {children}
               </a>

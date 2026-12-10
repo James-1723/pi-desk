@@ -1,4 +1,5 @@
 import type { ChatMessage } from "../../store/usePiStore";
+import { useTheme } from "../../styles/theme";
 import { formatTimestamp } from "../../utils/pathFormat";
 
 interface UserMessageBlockProps {
@@ -6,18 +7,48 @@ interface UserMessageBlockProps {
 }
 
 export function UserMessageBlock({ message }: UserMessageBlockProps) {
+  const { isVogue } = useTheme();
   const fullText = message.blocks
     .filter((b) => b.type === "text" && b.text)
     .map((b) => b.text)
     .join("\n");
 
+  if (isVogue) {
+    return (
+      <article className="py-7 first:pt-2">
+        <div className="flex items-baseline justify-between gap-4 mb-3">
+          <span className="theme-label text-ink-muted">USER PROMPT</span>
+          <span className="font-mono text-label text-ink-muted">
+            {formatTimestamp(message.timestamp)}
+          </span>
+        </div>
+
+        <div className="text-body text-ink whitespace-pre-wrap break-words font-medium leading-relaxed">
+          {fullText}
+        </div>
+
+        {message.images && message.images.length > 0 && (
+          <div className="mt-3 flex flex-wrap gap-2">
+            {message.images.map((img, i) => (
+              <span
+                key={i}
+                className="px-2 py-0.5 border border-rule bg-surface-subtle font-mono text-label text-ink-soft"
+              >
+                IMAGE · {img.mimeType}
+              </span>
+            ))}
+          </div>
+        )}
+      </article>
+    );
+  }
+
   return (
-    <article className="border-2 border-line-strong bg-elevated flex items-stretch">
-      {/* Thick left solid Bauhaus primary bar */}
-      <div className="w-2.5 bg-blue border-r-2 border-line-strong shrink-0" aria-hidden="true" />
+    <article className="border-2 border-rule-strong bg-surface-elevated flex items-stretch">
+      <div className="w-2.5 bg-accent border-r-2 border-rule-strong shrink-0" aria-hidden="true" />
       <div className="flex-1 min-w-0 p-3.5">
-        <div className="flex items-center justify-between gap-2 mb-2 pb-1.5 border-b border-line">
-          <span className="bauhaus-label text-label bg-jet text-accent-ink px-1.5 py-0.5">
+        <div className="flex items-center justify-between gap-2 mb-2 pb-1.5 border-b border-rule">
+          <span className="theme-label bg-ink text-accent-ink px-1.5 py-0.5">
             USER PROMPT
           </span>
           <span className="font-mono text-label text-ink-muted">
@@ -25,7 +56,7 @@ export function UserMessageBlock({ message }: UserMessageBlockProps) {
           </span>
         </div>
 
-        <div className="text-body text-jet whitespace-pre-wrap break-words font-medium">
+        <div className="text-body text-ink whitespace-pre-wrap break-words font-medium">
           {fullText}
         </div>
 
@@ -34,7 +65,7 @@ export function UserMessageBlock({ message }: UserMessageBlockProps) {
             {message.images.map((img, i) => (
               <span
                 key={i}
-                className="px-2 py-0.5 border border-line bg-surface font-mono text-label text-ink-soft"
+                className="px-2 py-0.5 border border-rule bg-surface-subtle font-mono text-label text-ink-soft"
               >
                 IMAGE [{img.mimeType}]
               </span>

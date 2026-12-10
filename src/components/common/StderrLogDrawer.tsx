@@ -1,7 +1,9 @@
 import { useEffect, useRef } from "react";
 import { usePiStore } from "../../store/usePiStore";
+import { useTheme } from "../../styles/theme";
 
 export function StderrLogDrawer() {
+  const { isVogue } = useTheme();
   const logsOpen = usePiStore((s) => s.logsOpen);
   const stderrLogs = usePiStore((s) => s.stderrLogs);
   const toggleLogs = usePiStore((s) => s.toggleLogs);
@@ -13,28 +15,71 @@ export function StderrLogDrawer() {
     }
   }, [logsOpen, stderrLogs.length]);
 
+  if (isVogue) {
+    return (
+      <div className="shrink-0 border-t border-rule bg-surface">
+        <button
+          type="button"
+          aria-expanded={logsOpen}
+          onClick={toggleLogs}
+          className="w-full h-8 px-6 flex items-center justify-between bg-surface text-ink-muted hover:text-ink theme-interactive"
+        >
+          <div className="flex items-center gap-2.5">
+            <span className="theme-label">LOG</span>
+            <span className="text-ink-muted text-label" aria-hidden="true">
+              ·
+            </span>
+            <span className="font-mono text-label">
+              STDERR ({String(stderrLogs.length).padStart(2, "0")})
+            </span>
+          </div>
+          <span className="theme-label">{logsOpen ? "COLLAPSE" : "EXPAND"}</span>
+        </button>
+
+        {logsOpen && (
+          <div
+            ref={scrollRef}
+            className="h-44 border-t border-rule bg-surface-subtle text-ink overflow-y-auto px-6 py-3 font-mono text-caption leading-relaxed"
+          >
+            {stderrLogs.length === 0 ? (
+              <div className="font-mono text-caption text-ink-muted">
+                (No stderr diagnostics received)
+              </div>
+            ) : (
+              stderrLogs.map((entry) => (
+                <div key={entry.id} className="whitespace-pre-wrap break-all">
+                  <span className="text-ink-muted mr-2">[{entry.timestamp}]</span>
+                  <span>{entry.line}</span>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
-    <div className="shrink-0 border-t-2 border-line-strong bg-paper">
-      {/* Collapsible Toggle Strip */}
+    <div className="shrink-0 border-t-2 border-rule-strong bg-surface">
       <button
         type="button"
         aria-expanded={logsOpen}
         onClick={toggleLogs}
-        className="group w-full h-7 px-4 flex items-center justify-between bg-paper text-jet hover:bg-jet hover:text-accent-ink bauhaus-interactive"
+        className="group w-full h-7 px-4 flex items-center justify-between bg-surface text-ink hover:bg-ink hover:text-accent-ink theme-interactive"
       >
         <div className="flex items-center gap-2">
-          <span className="bauhaus-label text-label">LOG</span>
+          <span className="theme-label">LOG</span>
           <span className="font-mono text-label text-ink-muted group-hover:text-accent-ink">
             STDERR ({stderrLogs.length})
           </span>
         </div>
-        <span className="bauhaus-label text-label">{logsOpen ? "COLLAPSE ▼" : "EXPAND ▲"}</span>
+        <span className="theme-label">{logsOpen ? "COLLAPSE ▼" : "EXPAND ▲"}</span>
       </button>
 
       {logsOpen && (
         <div
           ref={scrollRef}
-          className="h-44 border-t-2 border-line-strong bg-surface text-jet overflow-y-auto p-3 font-mono text-caption leading-relaxed"
+          className="h-44 border-t-2 border-rule-strong bg-surface-subtle text-ink overflow-y-auto p-3 font-mono text-caption leading-relaxed"
         >
           {stderrLogs.length === 0 ? (
             <div className="font-mono text-caption text-ink-muted">

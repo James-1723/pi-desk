@@ -62,7 +62,7 @@ export default function App() {
   }, [abort, isStreaming, newSession, settingsOpen, setSettingsOpen]);
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-paper text-jet overflow-hidden">
+    <div className="h-screen w-screen flex flex-col bg-surface text-ink overflow-hidden">
       {/* Top Telemetry Header Bar (draggable, traffic-light inset) */}
       <HeaderBar onPickDirectoryRef={pickDirectoryRef} />
 
@@ -72,7 +72,7 @@ export default function App() {
         <Sidebar />
 
         {/* Central Stream + Prompt Column */}
-        <main className="flex-1 min-w-0 flex flex-col overflow-hidden bg-paper">
+        <main className="flex-1 min-w-0 flex flex-col overflow-hidden bg-surface">
           <ProcessExitBanner />
 
           {piNotFound ? (
