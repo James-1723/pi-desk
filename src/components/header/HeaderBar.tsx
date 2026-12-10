@@ -4,6 +4,7 @@ import { isTauriRuntime } from "../../pi/transport";
 import { usePiStore } from "../../store/usePiStore";
 import { useTheme } from "../../styles/theme";
 import { formatCompactNumber, formatLastTwoSegments } from "../../utils/pathFormat";
+import { SkillsMenu } from "./SkillsMenu";
 
 interface HeaderBarProps {
   onPickDirectoryRef?: React.MutableRefObject<(() => Promise<void>) | null>;
@@ -331,6 +332,13 @@ export function HeaderBar({ onPickDirectoryRef }: HeaderBarProps) {
             )}
           </div>
 
+          <span className="text-ink-muted text-label" aria-hidden="true">
+            ·
+          </span>
+
+          {/* Skills Selector */}
+          <SkillsMenu />
+
           <span className="hidden lg:inline text-ink-muted text-label" aria-hidden="true">
             ·
           </span>
@@ -625,6 +633,9 @@ export function HeaderBar({ onPickDirectoryRef }: HeaderBarProps) {
           </div>
         )}
       </div>
+
+      {/* Skills Selector */}
+      <SkillsMenu />
 
       {/* Draggable Spacer */}
       <div data-tauri-drag-region className="flex-1 min-w-0" />

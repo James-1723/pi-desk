@@ -583,3 +583,16 @@ export interface PiParseErrorPayload {
   raw: string;
   error: string;
 }
+
+export interface SkillInfo {
+  id: string;
+  name: string;
+  description: string;
+  path: string;
+}
+
+export interface SkillsListPayload {
+  skillsDir: string;
+  resolvedDir: string;
+  skills: SkillInfo[];
+}

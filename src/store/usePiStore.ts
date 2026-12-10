@@ -16,6 +16,8 @@ import type {
   RpcCommand,
   SessionStats,
   SessionTreeNode,
+  SkillInfo,
+  SkillsListPayload,
   ThinkingLevel,
   ToolCall,
   ToolResultMessage,
@@ -26,7 +28,49 @@ import { isTauriRuntime, type PiTransport, type TransportMode } from "../pi/tran
 import { extractTextFromToolContent, isImageFilePath } from "../utils/pathFormat";
 
 const RECENT_CWDS_STORAGE_KEY = "luther_recent_cwds";
+const SKILLS_DIR_STORAGE_KEY = "luther_skills_dir";
+const SELECTED_SKILLS_STORAGE_KEY = "luther_selected_skills";
+const DEFAULT_SKILLS_DIR = "~/.agents/skills";
 const SETTINGS_STORE_FILE = "luther-settings.json";
+
+const MOCK_SKILLS: SkillInfo[] = [
+  {
+    id: "design-taste-frontend",
+    name: "design-taste-frontend",
+    description: "Anti-slop frontend design system and editorial finish gate.",
+    path: "~/.agents/skills/design-taste-frontend",
+  },
+  {
+    id: "find-skills",
+    name: "find-skills",
+    description: "Discover and install agent skills.",
+    path: "~/.agents/skills/find-skills",
+  },
+  {
+    id: "frontend-design",
+    name: "frontend-design",
+    description: "Distinctive, intentional visual design guidance for UI.",
+    path: "~/.agents/skills/frontend-design",
+  },
+  {
+    id: "humanizer",
+    name: "humanizer",
+    description: "Rewrite AI-sounding prose so it reads naturally.",
+    path: "~/.agents/skills/humanizer",
+  },
+  {
+    id: "swiftui-expert-skill",
+    name: "swiftui-expert-skill",
+    description: "SwiftUI architecture, state, layout, and performance best practices.",
+    path: "~/.agents/skills/swiftui-expert-skill",
+  },
+  {
+    id: "tasteboard",
+    name: "tasteboard",
+    description: "Turn visual references into single-file interactive design boards.",
+    path: "~/.agents/skills/tasteboard",
+  },
+];
 
 export type ConnectionStatus =
   | "idle"
@@ -95,6 +139,11 @@ interface PiStoreState {
   thinkingLevel: ThinkingLevel;
   isStreaming: boolean;
 
+  skillsDir: string;
+  resolvedSkillsDir: string;
+  availableSkills: SkillInfo[];
+  selectedSkillPaths: string[] | null;
+
   messages: ChatMessage[];
   toolCalls: Record<string, ToolCallRecord>;
   sessionTree: SessionTreeNode[];
@@ -119,6 +168,9 @@ interface PiStoreState {
   selectModel: (provider: string, modelId: string) => Promise<void>;
   restartPi: () => Promise<void>;
   setCustomPiPath: (path: string | null) => Promise<void>;
+  refreshSkills: () => Promise<void>;
+  setSkillsDir: (dir: string) => Promise<void>;
+  applySelectedSkills: (paths: string[] | null) => Promise<void>;
   useMockModeFromEmptyState: () => Promise<void>;
   clearRpcError: () => void;
   toggleSidebar: () => void;
@@ -172,6 +224,92 @@ async function saveRecentCwds(cwds: string[]): Promise<void> {
       await store.save();
     } catch {
       // ignore store error
+    }
+  }
+}
+
+async function loadSkillsConfig(): Promise<{
+  skillsDir: string;
+  selectedSkillPaths: string[] | null;
+}> {
+  let skillsDir = DEFAULT_SKILLS_DIR;
+  let selectedSkillPaths: string[] | null = null;
+
+  if (isTauriRuntime()) {
+    try {
+      const store = await loadStore(SETTINGS_STORE_FILE);
+      const savedDir = await store.get<string>(SKILLS_DIR_STORAGE_KEY);
+      if (typeof savedDir === "string" && savedDir.trim()) {
+        skillsDir = savedDir.trim();
+      }
+      const savedSelected = await store.get<string[] | null>(SELECTED_SKILLS_STORAGE_KEY);
+      if (Array.isArray(savedSelected)) {
+        selectedSkillPaths = savedSelected.filter((x): x is string => typeof x === "string");
+      }
+      return { skillsDir, selectedSkillPaths };
+    } catch {
+      // Fall back to localStorage below
+    }
+  }
+
+  try {
+    const rawDir = localStorage.getItem(SKILLS_DIR_STORAGE_KEY);
+    if (rawDir && rawDir.trim()) {
+      skillsDir = rawDir.trim();
+    }
+    const rawSelected = localStorage.getItem(SELECTED_SKILLS_STORAGE_KEY);
+    if (rawSelected !== null) {
+      const parsed = JSON.parse(rawSelected);
+      if (Array.isArray(parsed)) {
+        selectedSkillPaths = parsed.filter((x): x is string => typeof x === "string");
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+
+  return { skillsDir, selectedSkillPaths };
+}
+
+async function saveSkillsDir(dir: string): Promise<void> {
+  const normalized = dir.trim() || DEFAULT_SKILLS_DIR;
+  try {
+    localStorage.setItem(SKILLS_DIR_STORAGE_KEY, normalized);
+  } catch {
+    // ignore
+  }
+  if (isTauriRuntime()) {
+    try {
+      const store = await loadStore(SETTINGS_STORE_FILE);
+      await store.set(SKILLS_DIR_STORAGE_KEY, normalized);
+      await store.save();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+async function saveSelectedSkills(paths: string[] | null): Promise<void> {
+  try {
+    if (paths === null) {
+      localStorage.removeItem(SELECTED_SKILLS_STORAGE_KEY);
+    } else {
+      localStorage.setItem(SELECTED_SKILLS_STORAGE_KEY, JSON.stringify(paths));
+    }
+  } catch {
+    // ignore
+  }
+  if (isTauriRuntime()) {
+    try {
+      const store = await loadStore(SETTINGS_STORE_FILE);
+      if (paths === null) {
+        await store.delete(SELECTED_SKILLS_STORAGE_KEY);
+      } else {
+        await store.set(SELECTED_SKILLS_STORAGE_KEY, paths);
+      }
+      await store.save();
+    } catch {
+      // ignore
     }
   }
 }
@@ -355,6 +493,11 @@ export const usePiStore = create<PiStoreState>((set, get) => ({
   thinkingLevel: "medium",
   isStreaming: false,
 
+  skillsDir: DEFAULT_SKILLS_DIR,
+  resolvedSkillsDir: DEFAULT_SKILLS_DIR,
+  availableSkills: [],
+  selectedSkillPaths: null,
+
   messages: [],
   toolCalls: {},
   sessionTree: [],
@@ -371,8 +514,13 @@ export const usePiStore = create<PiStoreState>((set, get) => ({
 
   bootstrap: async () => {
     const tauri = isTauriRuntime();
-    const recent = await loadRecentCwds();
-    set({ tauriAvailable: tauri });
+    const [recent, skillsCfg] = await Promise.all([loadRecentCwds(), loadSkillsConfig()]);
+    set({
+      tauriAvailable: tauri,
+      skillsDir: skillsCfg.skillsDir,
+      selectedSkillPaths: skillsCfg.selectedSkillPaths,
+    });
+    await get().refreshSkills();
 
     if (tauri) {
       // Listen for native menu events and pi_not_found emitted by Rust startup
@@ -941,7 +1089,9 @@ export const usePiStore = create<PiStoreState>((set, get) => ({
     }
 
     try {
-      await transport.connect(cwd);
+      await transport.connect(cwd, {
+        selectedSkills: get().selectedSkillPaths,
+      });
       set({ connectionStatus: "connected" });
 
       // Hydrate state, available models, messages, tree, and token telemetry
@@ -1100,6 +1250,45 @@ export const usePiStore = create<PiStoreState>((set, get) => ({
       }
     } catch (err) {
       set({ rpcError: String(err) });
+    }
+  },
+
+  refreshSkills: async () => {
+    const dir = get().skillsDir || DEFAULT_SKILLS_DIR;
+    if (isTauriRuntime()) {
+      try {
+        const res = await invoke<SkillsListPayload>("list_skills", { skillsDir: dir });
+        set({
+          skillsDir: res.skillsDir,
+          resolvedSkillsDir: res.resolvedDir,
+          availableSkills: res.skills,
+        });
+        return;
+      } catch {
+        // Fall through to empty list on error
+      }
+    }
+    set({
+      skillsDir: dir,
+      resolvedSkillsDir: dir,
+      availableSkills: MOCK_SKILLS,
+    });
+  },
+
+  setSkillsDir: async (dir: string) => {
+    const normalized = dir.trim() || DEFAULT_SKILLS_DIR;
+    await saveSkillsDir(normalized);
+    set({ skillsDir: normalized });
+    await get().refreshSkills();
+  },
+
+  applySelectedSkills: async (paths: string[] | null) => {
+    const normalized =
+      paths === null ? null : Array.from(new Set(paths.map((p) => p.trim()).filter(Boolean)));
+    await saveSelectedSkills(normalized);
+    set({ selectedSkillPaths: normalized });
+    if (!get().piNotFound) {
+      await get().connect(get().cwd, get().transportMode);
     }
   },
 

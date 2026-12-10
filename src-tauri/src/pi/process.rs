@@ -128,6 +128,7 @@ impl PiRuntimeState {
         app: &AppHandle,
         cwd: String,
         custom_path: Option<String>,
+        selected_skills: Option<Vec<String>>,
     ) -> AppResult<PiStatusPayload> {
         let cwd_path = crate::pi::path::expand_tilde(&cwd);
         if !cwd_path.is_dir() {
@@ -148,8 +149,23 @@ impl PiRuntimeState {
         self.stop_current().await;
 
         let mut cmd = Command::new(&pi_bin);
-        cmd.args(["--mode", "rpc"])
-            .current_dir(&cwd_path)
+        cmd.args(["--mode", "rpc"]);
+
+        if let Some(skills) = selected_skills {
+            cmd.arg("--no-skills");
+            for skill_path in skills {
+                let trimmed = skill_path.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let expanded = crate::pi::path::expand_tilde(trimmed);
+                if expanded.exists() {
+                    cmd.arg("--skill").arg(expanded);
+                }
+            }
+        }
+
+        cmd.current_dir(&cwd_path)
             .env("PATH", &path_state.merged_path)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

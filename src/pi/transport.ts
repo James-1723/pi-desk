@@ -8,9 +8,13 @@ import type {
 
 export type TransportMode = "tauri" | "mock";
 
+export interface TransportConnectOptions {
+  selectedSkills?: string[] | null;
+}
+
 export interface PiTransport {
   readonly kind: TransportMode;
-  connect(cwd: string): Promise<void>;
+  connect(cwd: string, options?: TransportConnectOptions): Promise<void>;
   send(cmd: RpcCommand | RpcExtensionUIResponse): Promise<void>;
   onEvent(cb: (event: PiRpcWireRecord) => void): () => void;
   onStderr(cb: (line: string) => void): () => void;

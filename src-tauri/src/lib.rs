@@ -4,6 +4,9 @@ pub mod pi;
 use crate::error::{AppError, AppResult};
 use crate::pi::path::{PiPathInfo, CUSTOM_PI_PATH_KEY, SETTINGS_STORE_FILE};
 use crate::pi::process::{PiRuntimeState, PiStatusPayload};
+use crate::pi::skills::{
+    discover_skills, SkillsListPayload, DEFAULT_SKILLS_DIR, SELECTED_SKILLS_KEY, SKILLS_DIR_KEY,
+};
 use base64::Engine;
 use serde::Serialize;
 use std::path::Path;
@@ -17,6 +20,37 @@ fn read_custom_pi_path(app: &AppHandle) -> Option<String> {
         .get(CUSTOM_PI_PATH_KEY)
         .and_then(|v| v.as_str().map(str::to_string))
         .filter(|s| !s.trim().is_empty())
+}
+
+fn read_skills_dir(app: &AppHandle) -> String {
+    app.store(SETTINGS_STORE_FILE)
+        .ok()
+        .and_then(|store| {
+            store
+                .get(SKILLS_DIR_KEY)
+                .and_then(|v| v.as_str().map(str::to_string))
+                .filter(|s| !s.trim().is_empty())
+        })
+        .unwrap_or_else(|| DEFAULT_SKILLS_DIR.to_string())
+}
+
+fn read_selected_skills(app: &AppHandle) -> Option<Vec<String>> {
+    let store = app.store(SETTINGS_STORE_FILE).ok()?;
+    let val = store.get(SELECTED_SKILLS_KEY)?;
+    let arr = val.as_array()?;
+    let paths: Vec<String> = arr
+        .iter()
+        .filter_map(|item| item.as_str().map(str::to_string))
+        .collect();
+    Some(paths)
+}
+
+#[tauri::command]
+fn list_skills(app: AppHandle, skills_dir: Option<String>) -> SkillsListPayload {
+    let dir = skills_dir
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| read_skills_dir(&app));
+    discover_skills(&dir)
 }
 
 #[tauri::command]
@@ -36,9 +70,11 @@ async fn start_pi(
     app: AppHandle,
     state: State<'_, PiRuntimeState>,
     cwd: String,
+    selected_skills: Option<Vec<String>>,
 ) -> AppResult<PiStatusPayload> {
     let custom_path = read_custom_pi_path(&app);
-    state.start(&app, cwd, custom_path).await
+    let skills = selected_skills.or_else(|| read_selected_skills(&app));
+    state.start(&app, cwd, custom_path, skills).await
 }
 
 #[tauri::command]
@@ -267,6 +303,7 @@ pub fn run() {
             get_pi_status,
             resolve_pi_path,
             set_custom_pi_path,
+            list_skills,
             read_file_as_image
         ])
         .build(tauri::generate_context!())

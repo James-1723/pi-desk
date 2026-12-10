@@ -7,7 +7,7 @@ import type {
   RpcCommand,
   RpcExtensionUIResponse,
 } from "./protocol";
-import type { PiTransport } from "./transport";
+import type { PiTransport, TransportConnectOptions } from "./transport";
 
 export class TauriTransport implements PiTransport {
   readonly kind = "tauri" as const;
@@ -49,9 +49,12 @@ export class TauriTransport implements PiTransport {
     this.unlisteners = [unRpc, unStderr, unExit, unParseErr];
   }
 
-  async connect(cwd: string): Promise<void> {
+  async connect(cwd: string, options?: TransportConnectOptions): Promise<void> {
     await this.ensureListeners();
-    await invoke("start_pi", { cwd });
+    await invoke("start_pi", {
+      cwd,
+      selectedSkills: options?.selectedSkills ?? null,
+    });
   }
 
   async send(cmd: RpcCommand | RpcExtensionUIResponse): Promise<void> {

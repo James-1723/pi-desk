@@ -11,7 +11,7 @@ import type {
   ToolResultMessage,
   Usage,
 } from "./protocol";
-import type { PiTransport } from "./transport";
+import type { PiTransport, TransportConnectOptions } from "./transport";
 
 const MOCK_MODELS: PiModel[] = [
   {
@@ -421,10 +421,18 @@ export class MockTransport implements PiTransport {
     };
   }
 
-  async connect(cwd: string): Promise<void> {
+  async connect(cwd: string, options?: TransportConnectOptions): Promise<void> {
     this.clearTimers();
     this.emitStderr(`[mock-pi] RPC mode active (simulated) — cwd=${cwd}`);
     this.emitStderr(`[mock-pi] Loaded 4 models from local mock registry`);
+    if (options?.selectedSkills !== undefined && options?.selectedSkills !== null) {
+      const names = options.selectedSkills.map((p) => p.split("/").pop() || p);
+      this.emitStderr(
+        names.length > 0
+          ? `[mock-pi] Active skills (${names.length}): ${names.join(", ")}`
+          : `[mock-pi] Active skills: none (--no-skills)`
+      );
+    }
 
     // Play a short live streaming follow-up turn once on initial connect so the user
     // sees streaming deltas, blinking yellow indicator, and live bash completion immediately.

@@ -29,13 +29,21 @@ export function SettingsPanel() {
   const tauriAvailable = usePiStore((s) => s.tauriAvailable);
   const setSettingsOpen = usePiStore((s) => s.setSettingsOpen);
   const setCustomPiPath = usePiStore((s) => s.setCustomPiPath);
+  const skillsDir = usePiStore((s) => s.skillsDir);
+  const availableSkills = usePiStore((s) => s.availableSkills);
+  const setSkillsDir = usePiStore((s) => s.setSkillsDir);
 
   const [draftPath, setDraftPath] = useState(piPathInfo?.customPath ?? "");
+  const [draftSkillsDir, setDraftSkillsDir] = useState(skillsDir);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     setDraftPath(piPathInfo?.customPath ?? "");
   }, [piPathInfo?.customPath, settingsOpen]);
+
+  useEffect(() => {
+    setDraftSkillsDir(skillsDir);
+  }, [skillsDir, settingsOpen]);
 
   if (!settingsOpen) return null;
 
@@ -73,6 +81,31 @@ export function SettingsPanel() {
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleBrowseSkillsDir = async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const selected = await openDialog({
+        directory: true,
+        multiple: false,
+        title: "Select Skills Directory",
+      });
+      if (typeof selected === "string" && selected.trim()) {
+        setDraftSkillsDir(selected);
+      }
+    } catch {
+      // Cancelled
+    }
+  };
+
+  const handleSaveSkillsDir = async () => {
+    await setSkillsDir(draftSkillsDir.trim() || "~/.agents/skills");
+  };
+
+  const handleResetSkillsDir = async () => {
+    setDraftSkillsDir("~/.agents/skills");
+    await setSkillsDir("~/.agents/skills");
   };
 
   // =========================================================================
@@ -215,6 +248,52 @@ export function SettingsPanel() {
             </div>
           </div>
 
+          {/* Skills Directory */}
+          <div className="py-6 flex flex-col gap-3">
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="skills-dir-input" className="theme-label text-ink-muted">
+                SKILLS DIRECTORY
+              </label>
+              <span className="font-mono text-label text-ink-muted">
+                {availableSkills.length} found
+              </span>
+            </div>
+            <div className="flex items-stretch border border-rule-strong">
+              <input
+                id="skills-dir-input"
+                type="text"
+                value={draftSkillsDir}
+                onChange={(e) => setDraftSkillsDir(e.target.value)}
+                placeholder="~/.agents/skills"
+                className="flex-1 min-w-0 px-3 py-2 bg-surface text-ink placeholder:text-ink-muted font-mono text-caption focus-visible:outline-none"
+              />
+              <button
+                type="button"
+                disabled={!tauriAvailable}
+                onClick={() => void handleBrowseSkillsDir()}
+                className="px-3 border-l border-rule-strong bg-surface text-ink theme-label enabled:hover:bg-ink enabled:hover:text-accent-ink theme-interactive disabled:bg-surface-subtle disabled:text-ink-muted disabled:cursor-not-allowed"
+              >
+                PICK
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => void handleSaveSkillsDir()}
+                className="py-2 px-3 border border-ink bg-ink text-accent-ink theme-label hover:bg-accent hover:border-accent theme-interactive"
+              >
+                SAVE & SCAN
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleResetSkillsDir()}
+                className="py-2 px-3 border border-rule-strong bg-surface text-ink theme-label hover:border-ink hover:bg-ink hover:text-accent-ink theme-interactive"
+              >
+                DEFAULT
+              </button>
+            </div>
+          </div>
+
           {piPathInfo?.mergedPath && (
             <div className="pt-6 flex flex-col gap-2">
               <div className="theme-label text-ink-muted">MERGED LOGIN PATH</div>
@@ -345,6 +424,52 @@ export function SettingsPanel() {
               className="py-2 px-3 border-2 border-rule-strong bg-surface text-ink theme-label enabled:hover:bg-ink enabled:hover:text-accent-ink theme-interactive disabled:bg-surface-subtle disabled:text-ink-muted disabled:cursor-not-allowed"
             >
               RESET AUTO
+            </button>
+          </div>
+        </div>
+
+        {/* Skills Directory */}
+        <div className="border-2 border-rule-strong p-3 bg-surface-elevated flex flex-col gap-2">
+          <div className="flex items-center justify-between gap-2">
+            <label htmlFor="skills-dir-input-bauhaus" className="theme-label text-ink-soft">
+              SKILLS DIRECTORY
+            </label>
+            <span className="font-mono text-label text-ink-muted">
+              {availableSkills.length} found
+            </span>
+          </div>
+          <div className="flex items-stretch">
+            <input
+              id="skills-dir-input-bauhaus"
+              type="text"
+              value={draftSkillsDir}
+              onChange={(e) => setDraftSkillsDir(e.target.value)}
+              placeholder="~/.agents/skills"
+              className="flex-1 min-w-0 px-2.5 py-2 border-2 border-rule-strong bg-surface-elevated text-ink placeholder:text-ink-muted font-mono text-caption focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+            />
+            <button
+              type="button"
+              disabled={!tauriAvailable}
+              onClick={() => void handleBrowseSkillsDir()}
+              className="px-2.5 border-y-2 border-r-2 border-rule-strong bg-surface text-ink theme-label enabled:hover:bg-ink enabled:hover:text-accent-ink theme-interactive disabled:bg-surface-subtle disabled:text-ink-muted disabled:cursor-not-allowed"
+            >
+              PICK
+            </button>
+          </div>
+          <div className="grid grid-cols-2 gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => void handleSaveSkillsDir()}
+              className="py-2 px-3 border-2 border-rule-strong bg-accent text-accent-ink theme-label hover:bg-ink hover:text-accent-ink theme-interactive"
+            >
+              SAVE & SCAN
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleResetSkillsDir()}
+              className="py-2 px-3 border-2 border-rule-strong bg-surface text-ink theme-label hover:bg-ink hover:text-accent-ink theme-interactive"
+            >
+              DEFAULT
             </button>
           </div>
         </div>
