@@ -6,7 +6,7 @@ import { useTheme } from "../../styles/theme";
 import { isImageFilePath } from "../../utils/pathFormat";
 
 export function PromptInput() {
-  const { isVogue } = useTheme();
+  const { isVogue, isSynthwave } = useTheme();
   const isStreaming = usePiStore((s) => s.isStreaming);
   const connectionStatus = usePiStore((s) => s.connectionStatus);
   const cwd = usePiStore((s) => s.cwd);
@@ -84,6 +84,116 @@ export function PromptInput() {
       void handleSubmit();
     }
   };
+
+  // =========================================================================
+  // Synthwave 1984 Outrun Prompt Composer
+  // - Focused input container gets 8px cyan glow (.theme-focus-glow)
+  // - Primary SEND button gets 8px pink glow (.theme-glow)
+  // - Textarea strictly uses ink (#F2E9FF) and cyan caret (--caret)
+  // =========================================================================
+  if (isSynthwave) {
+    const sendDisabled =
+      isStreaming || disabledInput || (!text.trim() && attachedPaths.length === 0);
+
+    return (
+      <section
+        aria-label="Prompt composer"
+        className="shrink-0 border-t border-rule-strong bg-surface-raised"
+      >
+        {attachedPaths.length > 0 && (
+          <div className="px-6 sm:px-10 py-2 border-b border-rule bg-surface">
+            <div className="max-w-3xl mx-auto flex flex-wrap gap-2 items-center">
+              <span className="theme-label text-ink-muted mr-1">ATTACHED</span>
+              {attachedPaths.map((p) => (
+                <span
+                  key={p}
+                  className="inline-flex items-center rounded-control border border-rule-strong bg-surface-raised font-mono text-caption"
+                >
+                  <span className="px-2 py-0.5 border-r border-rule theme-label text-status-success">
+                    {isImageFilePath(p) ? "IMG" : "FILE"}
+                  </span>
+                  <span className="px-2.5 py-0.5 max-w-[260px] truncate text-ink" title={p}>
+                    {p}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={`Remove attachment ${p}`}
+                    onClick={() => setAttachedPaths((prev) => prev.filter((item) => item !== p))}
+                    className="px-2 py-0.5 border-l border-rule text-ink-muted hover:text-status-error theme-interactive"
+                    title="Remove attachment"
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="px-6 sm:px-10 py-3.5">
+          <div className="max-w-3xl mx-auto flex items-end gap-3">
+            <button
+              type="button"
+              onClick={() => void handleAttachFiles()}
+              disabled={disabledInput}
+              title="Attach files (images sent via prompt.images; code paths appended to prompt.message)"
+              className="h-9 px-3 rounded-control border border-rule-strong bg-surface text-ink theme-label enabled:hover:border-status-success enabled:hover:text-status-success disabled:bg-surface-subtle disabled:text-ink-muted disabled:cursor-not-allowed theme-interactive shrink-0"
+            >
+              + FILE
+            </button>
+
+            <div className="flex-1 min-w-0 rounded-control border border-rule-strong bg-surface focus-within:border-status-success theme-focus-glow theme-interactive">
+              <label htmlFor="prompt-textarea" className="sr-only">
+                Prompt for Pi coding agent
+              </label>
+              <textarea
+                id="prompt-textarea"
+                ref={textareaRef}
+                rows={2}
+                value={text}
+                disabled={disabledInput}
+                onChange={(e) => setText(e.target.value)}
+                onKeyDown={handleKeyDown}
+                placeholder="Write a prompt for Pi… (⌘↩ to send, ⌘. or Esc to abort)"
+                className="w-full block resize-none bg-transparent text-ink placeholder:text-ink-muted disabled:text-ink-muted px-3.5 py-2 text-body font-ui leading-[22px] focus-visible:outline-none overflow-y-auto"
+              />
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={sendDisabled}
+                onClick={() => void handleSubmit()}
+                title="Send prompt (⌘↩)"
+                className={`h-9 px-4 rounded-control border theme-label theme-interactive flex items-center gap-2 ${
+                  sendDisabled
+                    ? "border-rule bg-surface-subtle text-ink-muted cursor-not-allowed"
+                    : "border-accent bg-surface text-ink hover:bg-accent hover:text-accent-ink theme-glow"
+                }`}
+              >
+                <span>SEND</span>
+                <span className="font-mono text-label tracking-normal opacity-80">⌘↩</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={!isStreaming}
+                onClick={() => void abort()}
+                title="Abort active run (⌘. or Esc)"
+                className={`h-9 px-3 rounded-control border theme-label theme-interactive ${
+                  isStreaming
+                    ? "border-status-error bg-surface text-status-error hover:bg-status-error hover:text-status-error-ink theme-glow"
+                    : "border-rule bg-surface text-ink-muted cursor-not-allowed"
+                }`}
+              >
+                ABORT
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+    );
+  }
 
   // =========================================================================
   // Vogue Editorial Prompt Composer (1px hairline, generous whitespace)

@@ -11,7 +11,7 @@ function sameSelection(a: string[] | null, b: string[] | null): boolean {
 }
 
 export function SkillsMenu() {
-  const { isVogue } = useTheme();
+  const { isVogue, isSynthwave } = useTheme();
   const skillsDir = usePiStore((s) => s.skillsDir);
   const availableSkills = usePiStore((s) => s.availableSkills);
   const selectedSkillPaths = usePiStore((s) => s.selectedSkillPaths);
@@ -88,6 +88,160 @@ export function SkillsMenu() {
       : draft.length === 0
         ? "None (--no-skills)"
         : `${draft.length} of ${totalCount} selected`;
+
+  // =========================================================================
+  // Synthwave 1984 Skills Popover
+  // =========================================================================
+  if (isSynthwave) {
+    return (
+      <div ref={menuRef} className="relative flex items-center shrink-0">
+        <button
+          type="button"
+          onClick={() => setOpen((o) => !o)}
+          aria-expanded={open}
+          aria-haspopup="dialog"
+          title={`Skills (${skillsDir}) — click to select which skills Pi loads`}
+          className={`flex items-center gap-1 py-1 theme-label theme-interactive ${
+            selectedSkillPaths !== null
+              ? "text-status-success"
+              : "text-ink hover:text-status-success"
+          }`}
+        >
+          <span>SKILLS</span>
+          <span className="font-mono text-label tracking-normal text-ink-muted">
+            {triggerBadge}
+          </span>
+          <span className="text-ink-muted shrink-0" aria-hidden="true">
+            ▾
+          </span>
+        </button>
+
+        {open && (
+          <div
+            role="dialog"
+            aria-label="Select Pi skills"
+            className="absolute right-0 top-full mt-2.5 w-96 max-w-[calc(100vw-1rem)] bg-surface-raised border border-rule-strong rounded-control z-50 flex flex-col"
+          >
+            <div className="px-3.5 py-2.5 border-b border-rule flex items-center justify-between gap-2">
+              <span className="theme-heading text-[11px] text-ink">
+                SKILLS · {String(totalCount).padStart(2, "0")}
+              </span>
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={handleSelectAll}
+                  className="theme-label text-ink-soft hover:text-status-success theme-interactive"
+                >
+                  ALL
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSelectNone}
+                  className="theme-label text-ink-soft hover:text-accent theme-interactive"
+                >
+                  NONE
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSetAuto}
+                  title="Use Pi default auto-discovery"
+                  className={`theme-label theme-interactive ${
+                    draft === null ? "text-status-success" : "text-ink-soft hover:text-status-success"
+                  }`}
+                >
+                  AUTO
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void refreshSkills()}
+                  title={`Rescan ${skillsDir}`}
+                  aria-label="Rescan skills directory"
+                  className="text-caption text-ink-soft hover:text-status-success theme-interactive"
+                >
+                  ↻
+                </button>
+              </div>
+            </div>
+
+            <div className="px-3.5 py-1.5 border-b border-rule bg-surface font-mono text-label text-ink-muted truncate">
+              {skillsDir}
+            </div>
+
+            {availableSkills.length === 0 ? (
+              <div className="px-3.5 py-5 font-mono text-caption text-ink-muted">
+                No SKILL.md entries found in {skillsDir}.
+              </div>
+            ) : (
+              <div className="max-h-72 overflow-y-auto divide-y divide-rule">
+                {availableSkills.map((skill) => {
+                  const checked = isSkillChecked(skill.path);
+                  return (
+                    <button
+                      key={skill.path}
+                      type="button"
+                      role="checkbox"
+                      aria-checked={checked}
+                      onClick={() => toggleSkill(skill.path)}
+                      className={`w-full text-left px-3.5 py-2.5 flex items-start gap-3 theme-interactive ${
+                        checked
+                          ? "bg-surface-subtle"
+                          : "bg-surface-raised hover:bg-surface-subtle"
+                      }`}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={`mt-0.5 inline-flex items-center justify-center w-3.5 h-3.5 rounded-control border shrink-0 text-[10px] leading-none font-bold ${
+                          checked
+                            ? draft === null
+                              ? "border-status-success bg-status-success text-status-success-ink"
+                              : "border-accent bg-accent text-accent-ink"
+                            : "border-rule-strong bg-surface text-transparent"
+                        }`}
+                      >
+                        ✓
+                      </span>
+                      <div className="flex flex-col gap-0.5 min-w-0 flex-1">
+                        <span
+                          className={`theme-label truncate ${
+                            checked ? "text-ink" : "text-ink-muted"
+                          }`}
+                        >
+                          {skill.name}
+                        </span>
+                        {skill.description && (
+                          <span className="text-caption text-ink-muted line-clamp-2 leading-snug">
+                            {skill.description}
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="px-3.5 py-2.5 border-t border-rule bg-surface flex items-center justify-between gap-3">
+              <span className="font-mono text-label text-ink-muted truncate">
+                {isStreaming ? "Wait for run to finish" : draftSummary}
+              </span>
+              <button
+                type="button"
+                disabled={!isDirty || isStreaming || applying}
+                onClick={() => void handleApply()}
+                className={`px-3.5 py-1.5 rounded-control border theme-label theme-interactive shrink-0 ${
+                  !isDirty || isStreaming || applying
+                    ? "border-rule bg-surface-subtle text-ink-muted cursor-not-allowed"
+                    : "border-accent bg-surface-raised text-ink hover:bg-accent hover:text-accent-ink theme-glow"
+                }`}
+              >
+                {applying ? "APPLYING…" : "APPLY"}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   // =========================================================================
   // Vogue Editorial Skills Popover

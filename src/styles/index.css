@@ -11,6 +11,10 @@
 @import "@fontsource/space-grotesk/400.css";
 @import "@fontsource/space-grotesk/500.css";
 @import "@fontsource/space-grotesk/700.css";
+@import "@fontsource/orbitron/700.css";
+@import "@fontsource/orbitron/900.css";
+@import "@fontsource/rajdhani/500.css";
+@import "@fontsource/rajdhani/600.css";
 @import "@fontsource/jetbrains-mono/400.css";
 @import "@fontsource/jetbrains-mono/500.css";
 @import "@fontsource/jetbrains-mono/700.css";
@@ -23,66 +27,229 @@
  * Theme System — Semantic CSS Variables
  * Default: [data-theme="vogue"] (Vogue Editorial)
  * Strictly 3 hues: Ivory (#FAF8F5), Jet (#0C0C0C + opacities), Crimson (#B91C1C).
- * Zero radii, zero shadows, zero gradients, 1px hairline rules throughout.
+ * Theme rule (Vogue & Bauhaus): zero gradients, zero shadows, zero glow.
  * ============================================================================ */
 :root,
 [data-theme="vogue"] {
-  /* Required semantic tokens */
+  color-scheme: light;
+
+  /* Core semantic tokens */
   --surface: #FAF8F5;
+  --surface-raised: #FAF8F5;
+  --surface-subtle: rgba(12, 12, 12, 0.03);
+  --surface-elevated: #FAF8F5;
   --ink: #0C0C0C;
+  --ink-soft: rgba(12, 12, 12, 0.72);
+  --ink-muted: rgba(12, 12, 12, 0.60);
   --accent: #B91C1C;
+  --accent-ink: #FAF8F5;
+  --accent-soft: rgba(12, 12, 12, 0.05);
   --rule: rgba(12, 12, 12, 0.15);
+  --rule-strong: rgba(12, 12, 12, 0.30);
+
+  /* Status tokens */
   --status-running: #0C0C0C;
+  --status-running-ink: #FAF8F5;
   --status-success: #0C0C0C;
+  --status-success-ink: #FAF8F5;
   --status-error: #B91C1C;
+  --status-error-ink: #FAF8F5;
+
+  /* Typography & geometry */
   --font-display: "Bodoni Moda", Georgia, serif;
   --font-ui: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: "JetBrains Mono", monospace;
-
-  /* Derived opacity steps (strictly Ivory / Jet opacity / Crimson) */
-  --surface-subtle: rgba(12, 12, 12, 0.03);
-  --surface-elevated: #FAF8F5;
-  --ink-soft: rgba(12, 12, 12, 0.72);
-  --ink-muted: rgba(12, 12, 12, 0.60);
-  --rule-strong: rgba(12, 12, 12, 0.30);
-  --accent-ink: #FAF8F5;
-  --accent-soft: rgba(12, 12, 12, 0.05);
-  --status-running-ink: #FAF8F5;
-  --status-success-ink: #FAF8F5;
-  --status-error-ink: #FAF8F5;
+  --font-size-body: 14px;
+  --radius-control: 0px;
   --theme-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --theme-dur: 160ms;
+
+  /* Extended semantic surface, glow, interaction tokens (Vogue: strictly flat) */
+  --glow: none;
+  --glow-text: none;
+  --glow-running: none;
+  --glow-focus: none;
+  --surface-gradient: #FAF8F5;
+  --header-accent-line: none;
+  --scrollbar: rgba(12, 12, 12, 0.30);
+  --scrollbar-track: #FAF8F5;
+  --scrollbar-hover: #0C0C0C;
+  --selection: #0C0C0C;
+  --selection-ink: #FAF8F5;
+  --caret: #0C0C0C;
+
+  /* Diff & Terminal semantic tokens */
+  --diff-bg: rgba(12, 12, 12, 0.03);
+  --diff-text: #0C0C0C;
+  --diff-meta-bg: #FAF8F5;
+  --diff-meta-text: rgba(12, 12, 12, 0.72);
+  --diff-hunk-bg: #FAF8F5;
+  --diff-hunk-text: rgba(12, 12, 12, 0.60);
+  --diff-add-bg: rgba(12, 12, 12, 0.05);
+  --diff-add-border: #0C0C0C;
+  --diff-add-text: #0C0C0C;
+  --diff-del-bg: transparent;
+  --diff-del-border: #B91C1C;
+  --diff-del-text: #B91C1C;
+  --diff-context-text: rgba(12, 12, 12, 0.72);
+
+  --terminal-bg: rgba(12, 12, 12, 0.03);
+  --terminal-header-bg: #FAF8F5;
+  --terminal-text: #0C0C0C;
+  --terminal-muted: rgba(12, 12, 12, 0.60);
+  --terminal-error: #B91C1C;
 }
 
 /* ============================================================================
- * Legacy Theme — [data-theme="bauhaus"] (Bauhaus Poster 1923)
+ * Theme — [data-theme="bauhaus"] (Bauhaus Poster 1923)
+ * Theme rule: zero gradients, zero shadows, zero glow.
  * ============================================================================ */
 [data-theme="bauhaus"] {
-  /* Required semantic tokens */
+  color-scheme: light;
+
+  /* Core semantic tokens */
   --surface: #F3EFE2;
+  --surface-raised: #FAF7EE;
+  --surface-subtle: #EAE4D3;
+  --surface-elevated: #FAF7EE;
   --ink: #111111;
+  --ink-soft: #2E2C27;
+  --ink-muted: #57534A;
   --accent: #1D4ED8;
+  --accent-ink: #FAF7EE;
+  --accent-soft: #DCE4F5;
   --rule: #111111;
+  --rule-strong: #111111;
+
+  /* Status tokens */
   --status-running: #F4B400;
+  --status-running-ink: #111111;
   --status-success: #1D4ED8;
+  --status-success-ink: #FAF7EE;
   --status-error: #C21F1F;
+  --status-error-ink: #FAF7EE;
+
+  /* Typography & geometry */
   --font-display: "Space Grotesk", sans-serif;
   --font-ui: "Space Grotesk", sans-serif;
   --font-mono: "JetBrains Mono", monospace;
-
-  /* Bauhaus surface & contrast helpers */
-  --surface-subtle: #EAE4D3;
-  --surface-elevated: #FAF7EE;
-  --ink-soft: #2E2C27;
-  --ink-muted: #57534A;
-  --rule-strong: #111111;
-  --accent-ink: #FAF7EE;
-  --accent-soft: #DCE4F5;
-  --status-running-ink: #111111;
-  --status-success-ink: #FAF7EE;
-  --status-error-ink: #FAF7EE;
+  --font-size-body: 14px;
+  --radius-control: 0px;
   --theme-ease: cubic-bezier(0.2, 0, 0, 1);
   --theme-dur: 120ms;
+
+  /* Extended semantic surface, glow, interaction tokens (Bauhaus: strictly flat) */
+  --glow: none;
+  --glow-text: none;
+  --glow-running: none;
+  --glow-focus: none;
+  --surface-gradient: #F3EFE2;
+  --header-accent-line: none;
+  --scrollbar: #111111;
+  --scrollbar-track: #EAE4D3;
+  --scrollbar-hover: #1D4ED8;
+  --selection: #111111;
+  --selection-ink: #FAF7EE;
+  --caret: #1D4ED8;
+
+  /* Diff & Terminal semantic tokens */
+  --diff-bg: #EAE4D3;
+  --diff-text: #111111;
+  --diff-meta-bg: #F3EFE2;
+  --diff-meta-text: #111111;
+  --diff-hunk-bg: #111111;
+  --diff-hunk-text: #FAF7EE;
+  --diff-add-bg: #DCE4F5;
+  --diff-add-border: #1D4ED8;
+  --diff-add-text: #111111;
+  --diff-del-bg: transparent;
+  --diff-del-border: #C21F1F;
+  --diff-del-text: #C21F1F;
+  --diff-context-text: #111111;
+
+  --terminal-bg: #EAE4D3;
+  --terminal-header-bg: #F3EFE2;
+  --terminal-text: #111111;
+  --terminal-muted: #57534A;
+  --terminal-error: #C21F1F;
+}
+
+/* ============================================================================
+ * Theme — [data-theme="synthwave"] (Synthwave 1984 Outrun)
+ * Palette: Pink #FF2A85, Cyan #00F0FF, Yellow #FFE600, Violet #7B2CBF
+ * Surfaces: #0D0221 (base), #1A0B3B (raised), #14072F (code/terminal)
+ * Inks: #F2E9FF (body/code), #D8CCF0 (soft), #A89BC9 (muted)
+ * Glow strictly <= 8px on titles, status lamps, focused inputs, primary buttons.
+ * Radii strictly <= 2px, zero glassmorphism, no grid/gradient behind chat text.
+ * ============================================================================ */
+[data-theme="synthwave"] {
+  color-scheme: dark;
+
+  /* Core semantic tokens */
+  --surface: #0D0221;
+  --surface-raised: #1A0B3B;
+  --surface-subtle: #14072F;
+  --surface-elevated: #1A0B3B;
+  --ink: #F2E9FF;
+  --ink-soft: #D8CCF0;
+  --ink-muted: #A89BC9;
+  --accent: #FF2A85;
+  --accent-ink: #0D0221;
+  --accent-soft: rgba(123, 44, 191, 0.24);
+  --rule: rgba(123, 44, 191, 0.55);
+  --rule-strong: #7B2CBF;
+
+  /* Status tokens: running=yellow, success=cyan, error=pink */
+  --status-running: #FFE600;
+  --status-running-ink: #0D0221;
+  --status-success: #00F0FF;
+  --status-success-ink: #0D0221;
+  --status-error: #FF2A85;
+  --status-error-ink: #0D0221;
+
+  /* Typography & geometry */
+  --font-display: "Orbitron", sans-serif;
+  --font-ui: "Rajdhani", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "JetBrains Mono", monospace;
+  --font-size-body: 15px;
+  --radius-control: 2px;
+  --theme-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --theme-dur: 150ms;
+
+  /* Extended semantic surface, glow (0 0 8px), scrollbar, selection, caret */
+  --glow: 0 0 8px rgba(255, 42, 133, 0.55);
+  --glow-text: 0 0 8px rgba(255, 42, 133, 0.50);
+  --glow-running: 0 0 8px rgba(255, 230, 0, 0.60);
+  --glow-focus: 0 0 8px rgba(0, 240, 255, 0.50);
+  --surface-gradient: linear-gradient(180deg, #1A0B3B 0%, #0D0221 100%);
+  --header-accent-line: linear-gradient(90deg, #FF2A85 0%, #7B2CBF 50%, #00F0FF 100%);
+  --scrollbar: #7B2CBF;
+  --scrollbar-track: #0D0221;
+  --scrollbar-hover: #FF2A85;
+  --selection: #FF2A85;
+  --selection-ink: #0D0221;
+  --caret: #00F0FF;
+
+  /* Diff & Terminal semantic tokens (code text strictly ink #F2E9FF, no neon body text) */
+  --diff-bg: #14072F;
+  --diff-text: #F2E9FF;
+  --diff-meta-bg: #1A0B3B;
+  --diff-meta-text: #D8CCF0;
+  --diff-hunk-bg: #1A0B3B;
+  --diff-hunk-text: #A89BC9;
+  --diff-add-bg: rgba(0, 240, 255, 0.10);
+  --diff-add-border: #00F0FF;
+  --diff-add-text: #F2E9FF;
+  --diff-del-bg: rgba(255, 42, 133, 0.12);
+  --diff-del-border: #FF2A85;
+  --diff-del-text: #F2E9FF;
+  --diff-context-text: #D8CCF0;
+
+  --terminal-bg: #14072F;
+  --terminal-header-bg: #1A0B3B;
+  --terminal-text: #F2E9FF;
+  --terminal-muted: #A89BC9;
+  --terminal-error: #FF2A85;
 }
 
 @layer base {
@@ -96,11 +263,23 @@
     background-color: var(--surface);
     color: var(--ink);
     font-family: var(--font-ui);
-    font-size: 14px;
+    font-size: var(--font-size-body);
+    scrollbar-color: var(--scrollbar) var(--scrollbar-track);
   }
 
   * {
     box-sizing: border-box;
+    scrollbar-color: var(--scrollbar) var(--scrollbar-track);
+  }
+
+  ::selection {
+    background-color: var(--selection);
+    color: var(--selection-ink);
+  }
+
+  input,
+  textarea {
+    caret-color: var(--caret);
   }
 
   a:focus-visible,
@@ -123,34 +302,44 @@
     outline-offset: -2px;
   }
 
+  [data-theme="synthwave"] a:focus-visible,
+  [data-theme="synthwave"] button:focus-visible,
+  [data-theme="synthwave"] input:focus-visible,
+  [data-theme="synthwave"] textarea:focus-visible,
+  [data-theme="synthwave"] select:focus-visible,
+  [data-theme="synthwave"] [tabindex]:focus-visible {
+    outline: 1px solid var(--status-success);
+    outline-offset: -1px;
+  }
+
   code,
   pre,
   .font-mono {
     font-variant-numeric: tabular-nums;
   }
 
-  /* Vogue Editorial hairline scrollbars */
+  /* Semantic variable-driven scrollbars */
   ::-webkit-scrollbar {
     width: 6px;
     height: 6px;
   }
 
   ::-webkit-scrollbar-track {
-    background: var(--surface);
+    background: var(--scrollbar-track);
     border-left: 1px solid var(--rule);
   }
 
   ::-webkit-scrollbar-thumb {
-    background: var(--rule-strong);
+    background: var(--scrollbar);
     border-radius: 0px;
   }
 
   ::-webkit-scrollbar-thumb:hover {
-    background: var(--ink);
+    background: var(--scrollbar-hover);
   }
 
   ::-webkit-scrollbar-corner {
-    background: var(--surface);
+    background: var(--scrollbar-track);
   }
 
   /* Bauhaus solid square scrollbars */
@@ -159,13 +348,8 @@
     height: 8px;
   }
 
-  [data-theme="bauhaus"] ::-webkit-scrollbar-track {
-    background: var(--surface-subtle);
-    border-left: 1px solid var(--rule);
-  }
-
   [data-theme="bauhaus"] ::-webkit-scrollbar-thumb {
-    background: var(--ink);
+    background: var(--scrollbar);
     border-radius: 0px;
   }
 
@@ -175,8 +359,8 @@
 }
 
 /* ============================================================================
- * Theme-Aware Typographic & Interactive Primitives
- * Placed inside @layer components so Tailwind utilities (e.g. absolute) win.
+ * Theme-Aware Typographic, Surface & Interactive Primitives
+ * Placed inside @layer components so Tailwind utilities win cleanly.
  * ============================================================================ */
 @layer components {
   .theme-label {
@@ -193,6 +377,12 @@
     letter-spacing: 0.04em;
   }
 
+  [data-theme="synthwave"] .theme-label {
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.12em;
+  }
+
   .theme-heading {
     font-family: var(--font-display);
     font-weight: 400;
@@ -206,14 +396,87 @@
     letter-spacing: -0.03em;
   }
 
+  [data-theme="synthwave"] .theme-heading {
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.12em;
+  }
+
+  [data-theme="synthwave"] .theme-display-heavy {
+    font-family: var(--font-display);
+    font-weight: 900;
+    text-transform: uppercase;
+    letter-spacing: 0.12em;
+  }
+
   .theme-interactive {
-    transition-property: background-color, color, border-color, opacity;
+    transition-property: background-color, color, border-color, opacity, box-shadow;
     transition-duration: var(--theme-dur);
     transition-timing-function: var(--theme-ease);
   }
 
   [data-theme="bauhaus"] .theme-interactive:active:not(:disabled) {
     transform: translateY(1px);
+  }
+
+  /* Semantic effect helpers (resolve to none/solid in vogue & bauhaus) */
+  .theme-glow {
+    box-shadow: var(--glow);
+  }
+
+  .theme-glow-text {
+    text-shadow: var(--glow-text);
+  }
+
+  .theme-glow-running {
+    box-shadow: var(--glow-running);
+  }
+
+  .theme-focus-glow:focus-within {
+    box-shadow: var(--glow-focus);
+  }
+
+  .theme-surface-gradient {
+    background: var(--surface-gradient);
+  }
+
+  .theme-header-accent {
+    background-image: var(--header-accent-line);
+  }
+
+  /* Explicit flat-surface guardrails for Vogue & Bauhaus (zero glow, shadow, gradient) */
+  [data-theme="vogue"] .theme-glow,
+  [data-theme="vogue"] .theme-glow-running,
+  [data-theme="vogue"] .theme-focus-glow:focus-within,
+  [data-theme="bauhaus"] .theme-glow,
+  [data-theme="bauhaus"] .theme-glow-running,
+  [data-theme="bauhaus"] .theme-focus-glow:focus-within {
+    box-shadow: none;
+  }
+
+  [data-theme="vogue"] .theme-glow-text,
+  [data-theme="bauhaus"] .theme-glow-text {
+    text-shadow: none;
+  }
+
+  [data-theme="vogue"] .theme-surface-gradient,
+  [data-theme="vogue"] .theme-header-accent,
+  [data-theme="vogue"] .theme-perspective-grid,
+  [data-theme="bauhaus"] .theme-surface-gradient,
+  [data-theme="bauhaus"] .theme-header-accent,
+  [data-theme="bauhaus"] .theme-perspective-grid {
+    background-image: none;
+  }
+
+  /* Faint perspective grid (violet 8% opacity) — ONLY on Header & Empty State */
+  [data-theme="synthwave"] .theme-perspective-grid {
+    background-color: var(--surface);
+    background-image:
+      linear-gradient(to right, rgba(123, 44, 191, 0.08) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(123, 44, 191, 0.08) 1px, transparent 1px),
+      var(--surface-gradient);
+    background-size: 36px 24px, 36px 24px, 100% 100%;
+    background-position: center bottom;
   }
 
   /* Editorial 1px hairline running progress bar */
@@ -235,12 +498,12 @@
   }
 }
 
-/* Shiki code blocks — strictly theme tokens; zero foreign hues in Vogue */
+/* Shiki code blocks — variable-driven backgrounds & crisp mono text */
 .theme-shiki pre {
   margin: 0;
   padding: 14px 16px;
-  background-color: var(--surface-subtle) !important;
-  color: var(--ink) !important;
+  background-color: var(--terminal-bg) !important;
+  color: var(--terminal-text) !important;
   font-family: var(--font-mono);
   font-size: 13px;
   line-height: 1.55;
@@ -250,6 +513,11 @@
 
 [data-theme="vogue"] .theme-shiki pre span {
   color: var(--ink) !important;
+}
+
+[data-theme="synthwave"] .theme-shiki pre,
+[data-theme="synthwave"] .theme-shiki pre span {
+  text-shadow: none !important;
 }
 
 .theme-shiki code {
@@ -298,6 +566,13 @@
   font-style: normal;
 }
 
+[data-theme="synthwave"] .theme-markdown blockquote {
+  border-left: 2px solid var(--rule-strong);
+  padding-left: 0.85rem;
+  color: var(--ink-soft);
+  font-style: normal;
+}
+
 .theme-markdown table {
   width: 100%;
   border-collapse: collapse;
@@ -336,6 +611,20 @@
   letter-spacing: 0.04em;
 }
 
+[data-theme="synthwave"] .theme-markdown th,
+[data-theme="synthwave"] .theme-markdown td {
+  border: 1px solid var(--rule);
+  padding: 6px 10px;
+}
+
+[data-theme="synthwave"] .theme-markdown th {
+  background-color: var(--surface-raised);
+  color: var(--ink);
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  border-bottom: 1px solid var(--rule-strong);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -346,7 +635,8 @@
     scroll-behavior: auto !important;
   }
 
-  .animate-bauhaus-blink {
+  .animate-bauhaus-blink,
+  .animate-synthwave-pulse {
     animation: none !important;
     opacity: 1 !important;
   }

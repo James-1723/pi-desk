@@ -3,7 +3,7 @@ import { usePiStore } from "../../store/usePiStore";
 import { useTheme } from "../../styles/theme";
 
 export function StderrLogDrawer() {
-  const { isVogue } = useTheme();
+  const { isVogue, isSynthwave } = useTheme();
   const logsOpen = usePiStore((s) => s.logsOpen);
   const stderrLogs = usePiStore((s) => s.stderrLogs);
   const toggleLogs = usePiStore((s) => s.toggleLogs);
@@ -14,6 +14,50 @@ export function StderrLogDrawer() {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
   }, [logsOpen, stderrLogs.length]);
+
+  if (isSynthwave) {
+    return (
+      <div className="shrink-0 border-t border-rule-strong bg-surface-raised">
+        <button
+          type="button"
+          aria-expanded={logsOpen}
+          onClick={toggleLogs}
+          className="w-full h-8 px-5 flex items-center justify-between bg-surface-raised text-ink-muted hover:text-ink theme-interactive"
+        >
+          <div className="flex items-center gap-2.5">
+            <span className="theme-label text-status-success">LOG</span>
+            <span className="text-rule-strong text-label" aria-hidden="true">
+              ·
+            </span>
+            <span className="font-mono text-label text-ink-muted">
+              STDERR ({String(stderrLogs.length).padStart(2, "0")})
+            </span>
+          </div>
+          <span className="theme-label">{logsOpen ? "COLLAPSE" : "EXPAND"}</span>
+        </button>
+
+        {logsOpen && (
+          <div
+            ref={scrollRef}
+            className="h-44 border-t border-rule bg-terminal-bg text-terminal-text overflow-y-auto px-5 py-3 font-mono text-caption leading-relaxed"
+          >
+            {stderrLogs.length === 0 ? (
+              <div className="font-mono text-caption text-terminal-muted">
+                (No stderr diagnostics received)
+              </div>
+            ) : (
+              stderrLogs.map((entry) => (
+                <div key={entry.id} className="whitespace-pre-wrap break-all">
+                  <span className="text-terminal-muted mr-2">[{entry.timestamp}]</span>
+                  <span>{entry.line}</span>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
 
   if (isVogue) {
     return (
@@ -39,16 +83,16 @@ export function StderrLogDrawer() {
         {logsOpen && (
           <div
             ref={scrollRef}
-            className="h-44 border-t border-rule bg-surface-subtle text-ink overflow-y-auto px-6 py-3 font-mono text-caption leading-relaxed"
+            className="h-44 border-t border-rule bg-terminal-bg text-terminal-text overflow-y-auto px-6 py-3 font-mono text-caption leading-relaxed"
           >
             {stderrLogs.length === 0 ? (
-              <div className="font-mono text-caption text-ink-muted">
+              <div className="font-mono text-caption text-terminal-muted">
                 (No stderr diagnostics received)
               </div>
             ) : (
               stderrLogs.map((entry) => (
                 <div key={entry.id} className="whitespace-pre-wrap break-all">
-                  <span className="text-ink-muted mr-2">[{entry.timestamp}]</span>
+                  <span className="text-terminal-muted mr-2">[{entry.timestamp}]</span>
                   <span>{entry.line}</span>
                 </div>
               ))
@@ -79,16 +123,16 @@ export function StderrLogDrawer() {
       {logsOpen && (
         <div
           ref={scrollRef}
-          className="h-44 border-t-2 border-rule-strong bg-surface-subtle text-ink overflow-y-auto p-3 font-mono text-caption leading-relaxed"
+          className="h-44 border-t-2 border-rule-strong bg-terminal-bg text-terminal-text overflow-y-auto p-3 font-mono text-caption leading-relaxed"
         >
           {stderrLogs.length === 0 ? (
-            <div className="font-mono text-caption text-ink-muted">
+            <div className="font-mono text-caption text-terminal-muted">
               (No stderr diagnostics received)
             </div>
           ) : (
             stderrLogs.map((entry) => (
               <div key={entry.id} className="whitespace-pre-wrap break-all">
-                <span className="font-bold text-ink-muted mr-2">[{entry.timestamp}]</span>
+                <span className="font-bold text-terminal-muted mr-2">[{entry.timestamp}]</span>
                 <span>{entry.line}</span>
               </div>
             ))

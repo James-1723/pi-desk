@@ -8,7 +8,7 @@ interface ToolCardProps {
 }
 
 export function ToolCard({ tool }: ToolCardProps) {
-  const { isVogue } = useTheme();
+  const { isVogue, isSynthwave } = useTheme();
   // Per spec: `read` content collapsed by default; errors/edit/write/bash can expand clearly
   const isRead = tool.toolName === "read";
   const isWriteOrEdit = tool.toolName === "write" || tool.toolName === "edit";
@@ -33,7 +33,9 @@ export function ToolCard({ tool }: ToolCardProps) {
     return idx >= 0 ? idx + 1 : 1;
   });
 
-  const formattedNumber = `N° ${String(toolNumber).padStart(2, "0")}`;
+  const paddedNumber = String(toolNumber).padStart(2, "0");
+  const formattedNumber = `N° ${paddedNumber}`;
+  const synthwaveTag = `${paddedNumber} · ${tool.toolName.toUpperCase()}`;
 
   const filePath =
     typeof tool.args.path === "string"
@@ -48,6 +50,116 @@ export function ToolCard({ tool }: ToolCardProps) {
     isRead && (offset !== undefined || limit !== undefined)
       ? `L${offset ?? 1}–${limit !== undefined ? (offset ?? 1) + limit - 1 : "EOF"}`
       : null;
+
+  // =========================================================================
+  // Synthwave 1984 Outrun Tool Card (01 · READ, 02 · BASH header, <=2px radius)
+  // - running: yellow pulsing glow lamp
+  // - success: cyan lamp
+  // - error: pink lamp
+  // =========================================================================
+  if (isSynthwave) {
+    const isError = tool.status === "error";
+    const isRunning = tool.status === "running";
+
+    return (
+      <div className="my-2.5 border border-rule-strong rounded-control bg-surface-raised overflow-hidden">
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((e) => !e)}
+          className="w-full px-3.5 py-2.5 flex items-center justify-between gap-3 text-left bg-surface-raised hover:bg-surface-subtle theme-interactive"
+        >
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            <span
+              aria-hidden="true"
+              className={`inline-block w-2 h-2 rounded-full shrink-0 ${
+                isError
+                  ? "bg-status-error theme-glow"
+                  : isRunning
+                    ? "bg-status-running animate-synthwave-pulse theme-glow-running"
+                    : "bg-status-success"
+              }`}
+            />
+
+            <span
+              className={`font-display font-bold text-[12px] tracking-[0.12em] uppercase shrink-0 ${
+                isError
+                  ? "text-status-error"
+                  : isRunning
+                    ? "text-status-running"
+                    : "text-status-success"
+              }`}
+            >
+              {synthwaveTag}
+            </span>
+
+            <span className="font-mono text-mono text-ink flex-1 min-w-0 truncate">
+              {filePath || tool.toolCallId}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-3 shrink-0">
+            {lineRangeLabel && (
+              <span className="font-mono text-label text-ink-muted">{lineRangeLabel}</span>
+            )}
+
+            {isBash && tool.exitCode !== undefined && tool.exitCode !== null && (
+              <span
+                className={`theme-label ${
+                  tool.exitCode === 0 ? "text-status-success" : "text-status-error"
+                }`}
+              >
+                EXIT {tool.exitCode}
+              </span>
+            )}
+
+            {typeof tool.durationMs === "number" && (
+              <span className="font-mono text-label text-ink-muted hidden sm:inline">
+                {tool.durationMs}ms
+              </span>
+            )}
+
+            <span className="theme-label text-ink-muted">{expanded ? "HIDE" : "SHOW"}</span>
+          </div>
+        </button>
+
+        {expanded && (
+          <div className="border-t border-rule bg-terminal-bg">
+            {isWriteOrEdit && tool.diffText ? (
+              <DiffViewer diffText={tool.diffText} />
+            ) : isBash ? (
+              <div className="bg-terminal-bg text-terminal-text">
+                <div className="px-4 py-2 border-b border-rule bg-terminal-header-bg font-mono text-caption flex items-center justify-between gap-2">
+                  <span className="truncate text-ink-soft">$ {String(tool.args.command ?? "")}</span>
+                  {tool.exitCode !== undefined && tool.exitCode !== null && (
+                    <span
+                      className={`theme-label shrink-0 ${
+                        tool.exitCode === 0 ? "text-status-success" : "text-terminal-error"
+                      }`}
+                    >
+                      EXIT {tool.exitCode}
+                    </span>
+                  )}
+                </div>
+                <pre
+                  className={`m-0 p-4 font-mono text-mono overflow-x-auto max-h-72 whitespace-pre-wrap break-words ${
+                    isError ? "text-terminal-error" : "text-terminal-text"
+                  }`}
+                >
+                  {tool.outputText || (isRunning ? "Running command…" : "(no output)")}
+                </pre>
+              </div>
+            ) : (
+              <pre className="m-0 p-4 font-mono text-mono bg-terminal-bg text-terminal-text overflow-x-auto max-h-72 whitespace-pre-wrap break-words">
+                {tool.outputText ||
+                  (isRunning ? "Executing tool…" : JSON.stringify(tool.args, null, 2))}
+              </pre>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
 
   // =========================================================================
   // Vogue Editorial Tool Entry (Unboxed, 1px hairline separated, N° XX header)
@@ -151,17 +263,17 @@ export function ToolCard({ tool }: ToolCardProps) {
 
         {/* Collapsible Body */}
         {expanded && (
-          <div className="border-t border-rule bg-surface-subtle">
+          <div className="border-t border-rule bg-terminal-bg">
             {isWriteOrEdit && tool.diffText ? (
               <DiffViewer diffText={tool.diffText} />
             ) : isBash ? (
-              <div className="text-ink">
-                <div className="px-4 py-2 border-b border-rule bg-surface font-mono text-caption flex items-center justify-between gap-2">
+              <div className="text-terminal-text">
+                <div className="px-4 py-2 border-b border-rule bg-terminal-header-bg font-mono text-caption flex items-center justify-between gap-2">
                   <span className="truncate text-ink-soft">$ {String(tool.args.command ?? "")}</span>
                   {tool.exitCode !== undefined && tool.exitCode !== null && (
                     <span
                       className={`theme-label shrink-0 ${
-                        tool.exitCode === 0 ? "text-ink-muted" : "text-status-error"
+                        tool.exitCode === 0 ? "text-terminal-muted" : "text-terminal-error"
                       }`}
                     >
                       EXIT {tool.exitCode}
@@ -170,14 +282,14 @@ export function ToolCard({ tool }: ToolCardProps) {
                 </div>
                 <pre
                   className={`m-0 p-4 font-mono text-mono overflow-x-auto max-h-72 whitespace-pre-wrap break-words ${
-                    isError ? "text-status-error" : "text-ink"
+                    isError ? "text-terminal-error" : "text-terminal-text"
                   }`}
                 >
                   {tool.outputText || (isRunning ? "Running command…" : "(no output)")}
                 </pre>
               </div>
             ) : (
-              <pre className="m-0 p-4 font-mono text-mono text-ink overflow-x-auto max-h-72 whitespace-pre-wrap break-words">
+              <pre className="m-0 p-4 font-mono text-mono text-terminal-text overflow-x-auto max-h-72 whitespace-pre-wrap break-words">
                 {tool.outputText ||
                   (isRunning ? "Executing tool…" : JSON.stringify(tool.args, null, 2))}
               </pre>
@@ -261,23 +373,23 @@ export function ToolCard({ tool }: ToolCardProps) {
       </button>
 
       {expanded && (
-        <div className="border-t-2 border-rule-strong bg-surface-subtle">
+        <div className="border-t-2 border-rule-strong bg-terminal-bg">
           {isWriteOrEdit && tool.diffText ? (
             <DiffViewer diffText={tool.diffText} />
           ) : isBash ? (
-            <div className="bg-surface-subtle text-ink">
-              <div className="px-3 py-1.5 border-b border-rule bg-surface font-mono text-caption font-bold flex items-center justify-between gap-2">
+            <div className="bg-terminal-bg text-terminal-text">
+              <div className="px-3 py-1.5 border-b border-rule bg-terminal-header-bg font-mono text-caption font-bold flex items-center justify-between gap-2">
                 <span className="truncate">$ {String(tool.args.command ?? "")}</span>
                 {tool.exitCode !== undefined && tool.exitCode !== null && (
                   <span className="theme-label shrink-0">EXIT CODE: {tool.exitCode}</span>
                 )}
               </div>
-              <pre className="m-0 p-3 font-mono text-mono bg-surface-subtle text-ink overflow-x-auto max-h-72 whitespace-pre-wrap break-words">
+              <pre className="m-0 p-3 font-mono text-mono bg-terminal-bg text-terminal-text overflow-x-auto max-h-72 whitespace-pre-wrap break-words">
                 {tool.outputText || (tool.status === "running" ? "Running command…" : "(no output)")}
               </pre>
             </div>
           ) : (
-            <pre className="m-0 p-3 font-mono text-mono bg-surface-subtle text-ink overflow-x-auto max-h-72 whitespace-pre-wrap break-words">
+            <pre className="m-0 p-3 font-mono text-mono bg-terminal-bg text-terminal-text overflow-x-auto max-h-72 whitespace-pre-wrap break-words">
               {tool.outputText ||
                 (tool.status === "running" ? "Executing tool…" : JSON.stringify(tool.args, null, 2))}
             </pre>

@@ -27,7 +27,7 @@ let highlighterPromise: Promise<Highlighter> | null = null;
 function getHighlighter(): Promise<Highlighter> {
   if (!highlighterPromise) {
     highlighterPromise = createHighlighter({
-      themes: ["min-light"],
+      themes: ["min-light", "synthwave-84"],
       langs: [...PRELOADED_LANGS],
     });
   }
@@ -40,7 +40,8 @@ interface ShikiCodeBlockProps {
 }
 
 function ShikiCodeBlock({ language, code }: ShikiCodeBlockProps) {
-  const { isVogue } = useTheme();
+  const { isVogue, isSynthwave } = useTheme();
+  const shikiTheme = isSynthwave ? "synthwave-84" : "min-light";
   const [html, setHtml] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
@@ -55,7 +56,7 @@ function ShikiCodeBlock({ language, code }: ShikiCodeBlockProps) {
         const langToUse = loaded.includes(normalizedLang) ? normalizedLang : "text";
         const rendered = hl.codeToHtml(code, {
           lang: langToUse,
-          theme: "min-light",
+          theme: shikiTheme,
         });
         setHtml(rendered);
       })
@@ -66,13 +67,39 @@ function ShikiCodeBlock({ language, code }: ShikiCodeBlockProps) {
     return () => {
       active = false;
     };
-  }, [language, code]);
+  }, [language, code, shikiTheme]);
 
   const handleCopy = () => {
     void navigator.clipboard?.writeText(code);
     setCopied(true);
     setTimeout(() => setCopied(false), 1200);
   };
+
+  if (isSynthwave) {
+    return (
+      <div className="my-3 border border-rule-strong rounded-control bg-terminal-bg overflow-hidden">
+        <div className="px-3.5 py-1.5 border-b border-rule bg-terminal-header-bg flex items-center justify-between">
+          <span className="theme-label text-terminal-muted">
+            {language ? language.toUpperCase() : "CODE"}
+          </span>
+          <button
+            type="button"
+            onClick={handleCopy}
+            className="theme-label text-ink hover:text-status-success theme-interactive"
+          >
+            {copied ? "COPIED" : "COPY"}
+          </button>
+        </div>
+        {html ? (
+          <div className="theme-shiki" dangerouslySetInnerHTML={{ __html: html }} />
+        ) : (
+          <pre className="m-0 p-3.5 font-mono text-mono bg-terminal-bg text-terminal-text overflow-x-auto">
+            <code>{code}</code>
+          </pre>
+        )}
+      </div>
+    );
+  }
 
   if (isVogue) {
     return (
@@ -92,7 +119,7 @@ function ShikiCodeBlock({ language, code }: ShikiCodeBlockProps) {
         {html ? (
           <div className="theme-shiki" dangerouslySetInnerHTML={{ __html: html }} />
         ) : (
-          <pre className="m-0 p-4 font-mono text-mono bg-surface-subtle text-ink overflow-x-auto">
+          <pre className="m-0 p-4 font-mono text-mono bg-terminal-bg text-terminal-text overflow-x-auto">
             <code>{code}</code>
           </pre>
         )}
@@ -101,7 +128,7 @@ function ShikiCodeBlock({ language, code }: ShikiCodeBlockProps) {
   }
 
   return (
-    <div className="my-2.5 border-2 border-rule-strong bg-surface-subtle">
+    <div className="my-2.5 border-2 border-rule-strong bg-terminal-bg">
       <div className="px-3 py-1 bg-ink text-accent-ink flex items-center justify-between">
         <span className="theme-label">
           {language ? language.toUpperCase() : "CODE"}
@@ -117,7 +144,7 @@ function ShikiCodeBlock({ language, code }: ShikiCodeBlockProps) {
       {html ? (
         <div className="theme-shiki" dangerouslySetInnerHTML={{ __html: html }} />
       ) : (
-        <pre className="m-0 p-3 font-mono text-mono bg-surface-subtle text-ink overflow-x-auto">
+        <pre className="m-0 p-3 font-mono text-mono bg-terminal-bg text-terminal-text overflow-x-auto">
           <code>{code}</code>
         </pre>
       )}
@@ -130,7 +157,7 @@ interface MarkdownRendererProps {
 }
 
 export function MarkdownRenderer({ content }: MarkdownRendererProps) {
-  const { isVogue } = useTheme();
+  const { isVogue, isSynthwave } = useTheme();
 
   return (
     <div className="theme-markdown text-body text-ink break-words">
@@ -145,9 +172,11 @@ export function MarkdownRenderer({ content }: MarkdownRendererProps) {
               return (
                 <code
                   className={
-                    isVogue
-                      ? "px-1.5 py-0.5 bg-surface-subtle border-b border-rule font-mono text-caption text-ink"
-                      : "px-1 py-0.5 border border-rule bg-surface-subtle font-mono text-caption"
+                    isSynthwave
+                      ? "px-1.5 py-0.5 rounded-control border border-rule bg-surface-subtle font-mono text-caption text-ink"
+                      : isVogue
+                        ? "px-1.5 py-0.5 bg-surface-subtle border-b border-rule font-mono text-caption text-ink"
+                        : "px-1 py-0.5 border border-rule bg-surface-subtle font-mono text-caption"
                   }
                 >
                   {children}
@@ -175,9 +204,11 @@ export function MarkdownRenderer({ content }: MarkdownRendererProps) {
                 target="_blank"
                 rel="noreferrer"
                 className={
-                  isVogue
-                    ? "text-ink underline decoration-1 underline-offset-4 hover:text-accent hover:decoration-accent theme-interactive"
-                    : "text-accent underline decoration-2 underline-offset-2 hover:bg-accent hover:text-accent-ink theme-interactive"
+                  isSynthwave
+                    ? "text-status-success underline decoration-1 underline-offset-4 hover:text-accent theme-interactive"
+                    : isVogue
+                      ? "text-ink underline decoration-1 underline-offset-4 hover:text-accent hover:decoration-accent theme-interactive"
+                      : "text-accent underline decoration-2 underline-offset-2 hover:bg-accent hover:text-accent-ink theme-interactive"
                 }
               >
                 {children}
