@@ -112,10 +112,22 @@ function layoutTree(roots: SessionTreeNode[], leafId: string | null): Positioned
 }
 
 export function BranchTreeSvg({ tree, leafId }: BranchTreeSvgProps) {
-  const { isVogue } = useTheme();
+  const { isVogue, isSynthwave } = useTheme();
   const nodes = layoutTree(tree, leafId);
 
   if (nodes.length === 0) {
+    if (isSynthwave) {
+      return (
+        <div className="p-4 rounded-control border border-rule bg-surface">
+          <div className="theme-heading text-[11px] text-ink-muted mb-1.5">EMPTY TREE</div>
+          <p className="text-caption text-ink-soft leading-relaxed m-0">
+            Send a prompt to begin the session tree. Entries are read via{" "}
+            <span className="font-mono text-ink">get_tree</span>.
+          </p>
+        </div>
+      );
+    }
+
     if (isVogue) {
       return (
         <div className="py-5 border-t border-b border-rule">
@@ -150,6 +162,132 @@ export function BranchTreeSvg({ tree, leafId }: BranchTreeSvgProps) {
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const nodeX = (lane: number) => PAD_X + lane * LANE_W;
   const nodeY = (row: number) => PAD_Y + row * ROW_H;
+
+  // =========================================================================
+  // Synthwave 1984 Outrun Branch Tree
+  // - Violet (#7B2CBF) unselected nodes & secondary connectors
+  // - Cyan active path, Pink accent ring on current leaf
+  // =========================================================================
+  if (isSynthwave) {
+    return (
+      <div className="relative select-none">
+        <div className="flex items-start">
+          <svg
+            width={graphWidth}
+            height={svgHeight}
+            className="shrink-0 block"
+            aria-label="Session branch tree"
+          >
+            {nodes.map((node) => {
+              if (!node.parentId) return null;
+              const parent = byId.get(node.parentId);
+              if (!parent) return null;
+              const x1 = nodeX(parent.lane);
+              const y1 = nodeY(parent.row);
+              const x2 = nodeX(node.lane);
+              const y2 = nodeY(node.row);
+              const isActiveEdge = parent.isActivePath && node.isActivePath;
+
+              const points =
+                x1 === x2
+                  ? `${x1},${y1} ${x2},${y2}`
+                  : `${x1},${y1} ${x2},${y1} ${x2},${y2}`;
+
+              return (
+                <polyline
+                  key={`edge-${parent.id}-${node.id}`}
+                  points={points}
+                  fill="none"
+                  stroke={isActiveEdge ? "var(--status-success)" : "var(--rule-strong)"}
+                  strokeWidth={isActiveEdge ? 1.5 : 1}
+                />
+              );
+            })}
+
+            {nodes.map((node) => {
+              const cx = nodeX(node.lane);
+              const cy = nodeY(node.row);
+
+              if (node.isActivePath) {
+                return (
+                  <g key={`node-${node.id}`}>
+                    {node.isLeaf && (
+                      <circle
+                        cx={cx}
+                        cy={cy}
+                        r={7.5}
+                        fill="var(--surface)"
+                        stroke="var(--accent)"
+                        strokeWidth={1.5}
+                      />
+                    )}
+                    <circle
+                      cx={cx}
+                      cy={cy}
+                      r={node.isLeaf ? 4 : 3.5}
+                      fill={node.isLeaf ? "var(--accent)" : "var(--status-success)"}
+                    />
+                  </g>
+                );
+              }
+
+              return (
+                <circle
+                  key={`node-${node.id}`}
+                  cx={cx}
+                  cy={cy}
+                  r={4.5}
+                  fill="var(--surface)"
+                  stroke="var(--rule-strong)"
+                  strokeWidth={1.5}
+                />
+              );
+            })}
+          </svg>
+
+          <div className="flex-1 min-w-0 pt-[2px]">
+            {nodes.map((node) => (
+              <button
+                key={`label-${node.id}`}
+                type="button"
+                disabled
+                title="In-place branch navigation (navigateTree) is not exposed in Pi RPC mode; get_tree is read-only. Use fork or switch_session instead."
+                style={{ height: `${ROW_H}px` }}
+                className="w-full text-left pl-1.5 pr-1 flex flex-col justify-center gap-0.5 border-b border-rule cursor-not-allowed bg-surface-raised"
+              >
+                <div className="flex items-center justify-between gap-1.5">
+                  <span
+                    className={`theme-label truncate ${
+                      node.isLeaf
+                        ? "text-accent"
+                        : node.isActivePath
+                          ? "text-status-success"
+                          : "text-ink-muted"
+                    }`}
+                  >
+                    {node.role}
+                    {node.label ? ` · ${node.label}` : ""}
+                  </span>
+                  {node.isLeaf && (
+                    <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-accent shrink-0">
+                      LEAF
+                    </span>
+                  )}
+                </div>
+                <span
+                  className={`font-mono text-label truncate block leading-tight ${
+                    node.isActivePath ? "text-ink" : "text-ink-muted"
+                  }`}
+                >
+                  {node.preview}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   // =========================================================================
   // Vogue Editorial Hairline Branch Tree

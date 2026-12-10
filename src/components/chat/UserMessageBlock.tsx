@@ -7,11 +7,41 @@ interface UserMessageBlockProps {
 }
 
 export function UserMessageBlock({ message }: UserMessageBlockProps) {
-  const { isVogue } = useTheme();
+  const { isVogue, isSynthwave } = useTheme();
   const fullText = message.blocks
     .filter((b) => b.type === "text" && b.text)
     .map((b) => b.text)
     .join("\n");
+
+  if (isSynthwave) {
+    return (
+      <article className="rounded-control border border-rule-strong border-l-2 border-l-accent bg-surface-raised p-4">
+        <div className="flex items-baseline justify-between gap-4 mb-2.5 pb-2 border-b border-rule">
+          <span className="theme-heading text-[11px] text-accent">USER PROMPT</span>
+          <span className="font-mono text-label text-ink-muted">
+            {formatTimestamp(message.timestamp)}
+          </span>
+        </div>
+
+        <div className="text-body text-ink whitespace-pre-wrap break-words leading-relaxed">
+          {fullText}
+        </div>
+
+        {message.images && message.images.length > 0 && (
+          <div className="mt-3 flex flex-wrap gap-2">
+            {message.images.map((img, i) => (
+              <span
+                key={i}
+                className="px-2 py-0.5 rounded-control border border-rule bg-surface font-mono text-label text-ink-soft"
+              >
+                IMAGE · {img.mimeType}
+              </span>
+            ))}
+          </div>
+        )}
+      </article>
+    );
+  }
 
   if (isVogue) {
     return (

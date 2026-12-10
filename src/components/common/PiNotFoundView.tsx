@@ -2,10 +2,65 @@ import { usePiStore } from "../../store/usePiStore";
 import { useTheme } from "../../styles/theme";
 
 export function PiNotFoundView() {
-  const { isVogue } = useTheme();
+  const { isVogue, isSynthwave } = useTheme();
   const piPathInfo = usePiStore((s) => s.piPathInfo);
   const setSettingsOpen = usePiStore((s) => s.setSettingsOpen);
   const useMockModeFromEmptyState = usePiStore((s) => s.useMockModeFromEmptyState);
+
+  if (isSynthwave) {
+    return (
+      <div className="flex-1 min-h-0 overflow-y-auto theme-perspective-grid flex items-center justify-center p-6 sm:p-12">
+        <div className="w-full max-w-xl rounded-control border border-rule-strong bg-surface-raised p-8 flex flex-col gap-5">
+          <div className="flex items-center gap-2">
+            <span
+              className="inline-block w-2 h-2 rounded-full bg-status-error theme-glow"
+              aria-hidden="true"
+            />
+            <span className="theme-label text-status-error">ERROR · PI_NOT_FOUND</span>
+          </div>
+
+          <h1 className="theme-display-heavy text-[28px] leading-tight text-ink theme-glow-text m-0">
+            PI BINARY NOT FOUND
+          </h1>
+
+          <p className="text-body text-ink-soft leading-relaxed m-0">
+            Luther probed your login shell{" "}
+            <span className="font-mono text-mono text-ink">PATH</span> along with{" "}
+            <span className="font-mono text-mono text-ink">/opt/homebrew/bin</span>,{" "}
+            <span className="font-mono text-mono text-ink">/usr/local/bin</span>,{" "}
+            <span className="font-mono text-mono text-ink">~/.volta/bin</span>,{" "}
+            <span className="font-mono text-mono text-ink">~/.local/bin</span>, and{" "}
+            <span className="font-mono text-mono text-ink">~/.nvm/versions/node/*/bin</span>, but
+            could not locate an executable{" "}
+            <span className="font-mono text-mono text-ink">pi</span>.
+          </p>
+
+          {piPathInfo?.customPath && (
+            <div className="pl-3.5 py-2 rounded-control border-l-2 border-status-error bg-surface font-mono text-caption text-status-error">
+              Configured custom path not executable: {piPathInfo.customPath}
+            </div>
+          )}
+
+          <div className="pt-2 flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              className="px-5 py-2.5 rounded-control border border-accent bg-surface text-ink theme-label hover:bg-accent hover:text-accent-ink theme-glow theme-interactive"
+            >
+              SPECIFY PI PATH
+            </button>
+            <button
+              type="button"
+              onClick={() => void useMockModeFromEmptyState()}
+              className="px-5 py-2.5 rounded-control border border-rule-strong bg-surface text-ink theme-label hover:border-status-success hover:text-status-success theme-interactive"
+            >
+              USE MOCK MODE
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (isVogue) {
     return (

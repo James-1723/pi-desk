@@ -2,14 +2,21 @@ import { load as loadStore } from "@tauri-apps/plugin-store";
 import { useSyncExternalStore } from "react";
 import { isTauriRuntime } from "../pi/transport";
 
-export type ThemeId = "vogue" | "bauhaus";
+export type ThemeId = "vogue" | "bauhaus" | "synthwave";
 
 const THEME_STORAGE_KEY = "luther_theme";
 const SETTINGS_STORE_FILE = "luther-settings.json";
 const DEFAULT_THEME: ThemeId = "vogue";
 
+export const THEME_ORDER: readonly ThemeId[] = ["vogue", "bauhaus", "synthwave"] as const;
+
+export function getNextTheme(current: ThemeId): ThemeId {
+  const idx = THEME_ORDER.indexOf(current);
+  return THEME_ORDER[(idx + 1) % THEME_ORDER.length];
+}
+
 function isValidTheme(value: unknown): value is ThemeId {
-  return value === "vogue" || value === "bauhaus";
+  return value === "vogue" || value === "bauhaus" || value === "synthwave";
 }
 
 function readInitialTheme(): ThemeId {
@@ -31,6 +38,7 @@ const listeners = new Set<() => void>();
 function applyThemeToDom(theme: ThemeId): void {
   if (typeof document !== "undefined") {
     document.documentElement.setAttribute("data-theme", theme);
+    document.documentElement.style.colorScheme = theme === "synthwave" ? "dark" : "light";
   }
 }
 
@@ -104,5 +112,6 @@ export function useTheme() {
     setTheme,
     isVogue: theme === "vogue",
     isBauhaus: theme === "bauhaus",
+    isSynthwave: theme === "synthwave",
   };
 }

@@ -2,7 +2,7 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { useEffect, useRef, useState } from "react";
 import { isTauriRuntime } from "../../pi/transport";
 import { usePiStore } from "../../store/usePiStore";
-import { useTheme } from "../../styles/theme";
+import { useTheme, getNextTheme, type ThemeId } from "../../styles/theme";
 import { formatCompactNumber, formatLastTwoSegments } from "../../utils/pathFormat";
 import { SkillsMenu } from "./SkillsMenu";
 
@@ -10,8 +10,21 @@ interface HeaderBarProps {
   onPickDirectoryRef?: React.MutableRefObject<(() => Promise<void>) | null>;
 }
 
+const THEME_LABELS: Record<ThemeId, string> = {
+  vogue: "Vogue Editorial",
+  bauhaus: "Bauhaus 1923",
+  synthwave: "Synthwave 1984",
+};
+
+const THEME_SHORT_LABELS: Record<ThemeId, string> = {
+  vogue: "VOGUE",
+  bauhaus: "BAUHAUS",
+  synthwave: "SYNTH",
+};
+
 export function HeaderBar({ onPickDirectoryRef }: HeaderBarProps) {
-  const { isVogue, setTheme } = useTheme();
+  const { theme, isVogue, isSynthwave, setTheme } = useTheme();
+  const nextTheme = getNextTheme(theme);
   const connectionStatus = usePiStore((s) => s.connectionStatus);
   const transportMode = usePiStore((s) => s.transportMode);
   const tauriAvailable = usePiStore((s) => s.tauriAvailable);
@@ -107,6 +120,321 @@ export function HeaderBar({ onPickDirectoryRef }: HeaderBarProps) {
     (contextWindow > 0 ? Math.min(100, Math.round((contextTokens / contextWindow) * 1000) / 10) : 0);
   const totalTokens = stats?.tokens?.total ?? 0;
   const issueNumber = String(Math.max(1, stats?.totalMessages ?? messagesCount)).padStart(2, "0");
+
+  // =========================================================================
+  // Synthwave 1984 Outrun Header
+  // - Faint 8% violet perspective grid + surface gradient background
+  // - 2px pink -> violet -> cyan bottom gradient accent line
+  // - Orbitron 900 title with 8px glow; status lamps yellow/cyan/pink
+  // =========================================================================
+  if (isSynthwave) {
+    const lampClass = isErrorState
+      ? "bg-status-error theme-glow"
+      : isRunningState
+        ? "bg-status-running animate-synthwave-pulse theme-glow-running"
+        : "bg-status-success";
+
+    const statusTextColor = isErrorState
+      ? "text-status-error"
+      : isRunningState
+        ? "text-status-running"
+        : "text-status-success";
+
+    return (
+      <header
+        data-tauri-drag-region
+        className="relative h-14 shrink-0 theme-perspective-grid flex items-center justify-between gap-3 select-none z-30 min-w-0"
+      >
+        {/* Left: Sidebar toggle + Orbitron 900 Wordmark */}
+        <div
+          data-tauri-drag-region
+          className={`${
+            tauriAvailable ? "pl-[84px]" : "pl-4"
+          } flex items-center gap-3 shrink-0`}
+        >
+          <button
+            type="button"
+            onClick={toggleSidebar}
+            aria-expanded={sidebarOpen}
+            aria-label={sidebarOpen ? "Collapse sidebar" : "Expand sidebar"}
+            title="Toggle Sidebar (⌘B)"
+            className="h-7 w-7 rounded-control border border-rule-strong bg-surface-raised text-ink-soft hover:border-status-success hover:text-status-success theme-interactive flex items-center justify-center text-caption"
+          >
+            {sidebarOpen ? "‹" : "›"}
+          </button>
+
+          <div data-tauri-drag-region className="flex items-baseline gap-2.5">
+            <span
+              data-tauri-drag-region
+              className="theme-display-heavy text-[20px] leading-none text-ink theme-glow-text"
+            >
+              LUTHER
+            </span>
+            <span
+              data-tauri-drag-region
+              className="hidden sm:inline theme-label text-ink-muted"
+            >
+              PI DESK // 84
+            </span>
+          </div>
+        </div>
+
+        {/* Draggable Spacer */}
+        <div data-tauri-drag-region className="flex-1 min-w-0" />
+
+        {/* Right: Outrun Telemetry & Controls */}
+        <div className="pr-4 flex items-center gap-2.5 min-w-0 shrink-0">
+          {/* Status Lamp */}
+          <span
+            role="status"
+            aria-live="polite"
+            className="hidden md:inline-flex items-center gap-2 px-2 py-0.5 rounded-control border border-rule bg-surface-raised shrink-0"
+            title={`Status: ${statusText}`}
+          >
+            <span
+              className={`inline-block w-2 h-2 rounded-full shrink-0 ${lampClass}`}
+              aria-hidden="true"
+            />
+            <span className={`theme-label ${statusTextColor}`}>{statusText}</span>
+          </span>
+
+          {/* Workspace Picker */}
+          <div ref={cwdMenuRef} className="relative flex items-center min-w-0">
+            <button
+              type="button"
+              onClick={() => void handleBrowseFolder()}
+              title={`Working directory: ${cwd} (Click to browse, ⌘O)`}
+              className="theme-label text-ink hover:text-status-success theme-interactive max-w-[130px] sm:max-w-[180px] truncate py-1"
+            >
+              {formatLastTwoSegments(cwd)}
+            </button>
+            <button
+              type="button"
+              onClick={() => setCwdMenuOpen((o) => !o)}
+              aria-expanded={cwdMenuOpen}
+              aria-haspopup="menu"
+              aria-label="Recent directories"
+              title="Recent Directories"
+              className="pl-1 pr-0.5 py-1 text-ink-muted hover:text-status-success theme-interactive text-label shrink-0"
+            >
+              ▾
+            </button>
+
+            {cwdMenuOpen && (
+              <div
+                role="menu"
+                aria-label="Recent working directories"
+                className="absolute right-0 top-full mt-2.5 w-80 max-w-[calc(100vw-1rem)] bg-surface-raised border border-rule-strong rounded-control z-50"
+              >
+                <div className="px-3.5 py-2 border-b border-rule flex items-center justify-between">
+                  <span className="theme-heading text-[11px] text-ink-muted">
+                    RECENT WORKSPACES
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleBrowseFolder()}
+                    className="theme-label text-status-success hover:text-accent theme-interactive"
+                  >
+                    BROWSE
+                  </button>
+                </div>
+                <div className="divide-y divide-rule">
+                  {recentCwds.map((dir) => (
+                    <button
+                      key={dir}
+                      role="menuitem"
+                      type="button"
+                      onClick={() => {
+                        setCwdMenuOpen(false);
+                        void switchCwd(dir);
+                      }}
+                      className={`w-full text-left px-3.5 py-2 font-mono text-caption truncate block theme-interactive ${
+                        dir === cwd
+                          ? "text-status-success bg-surface-subtle"
+                          : "text-ink hover:bg-surface-subtle"
+                      }`}
+                      title={dir}
+                    >
+                      {dir}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <span className="text-rule-strong text-label" aria-hidden="true">
+            /
+          </span>
+
+          {/* Model Switcher */}
+          <div ref={modelMenuRef} className="relative flex items-center min-w-0">
+            <button
+              type="button"
+              onClick={() => setModelMenuOpen((o) => !o)}
+              aria-expanded={modelMenuOpen}
+              aria-haspopup="menu"
+              className="flex items-center gap-1 py-1 theme-label text-ink hover:text-status-success theme-interactive min-w-0"
+              title="Switch LLM Model (set_model)"
+            >
+              <span className="max-w-[110px] sm:max-w-[160px] truncate">
+                {currentModel ? currentModel.name : "UNSET"}
+              </span>
+              <span className="text-ink-muted shrink-0" aria-hidden="true">
+                ▾
+              </span>
+            </button>
+
+            {modelMenuOpen && (
+              <div
+                role="menu"
+                aria-label="Available models"
+                className="absolute right-0 top-full mt-2.5 w-80 max-w-[calc(100vw-1rem)] bg-surface-raised border border-rule-strong rounded-control z-50 max-h-80 overflow-y-auto"
+              >
+                <div className="px-3.5 py-2 border-b border-rule theme-heading text-[11px] text-ink-muted">
+                  MODELS · {String(models.length).padStart(2, "0")}
+                </div>
+                {models.length === 0 ? (
+                  <div className="px-3.5 py-3 font-mono text-caption text-ink-muted">
+                    No models returned by get_available_models.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-rule">
+                    {models.map((m) => {
+                      const isActive =
+                        currentModel?.id === m.id && currentModel?.provider === m.provider;
+                      return (
+                        <button
+                          key={`${m.provider}/${m.id}`}
+                          role="menuitem"
+                          type="button"
+                          onClick={() => {
+                            setModelMenuOpen(false);
+                            void selectModel(m.provider, m.id);
+                          }}
+                          className={`w-full text-left px-3.5 py-2.5 flex flex-col gap-0.5 theme-interactive ${
+                            isActive ? "bg-surface-subtle" : "hover:bg-surface-subtle"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="flex items-center gap-2 min-w-0">
+                              <span
+                                aria-hidden="true"
+                                className={`inline-block w-2 h-2 rounded-full shrink-0 ${
+                                  isActive
+                                    ? "bg-status-success"
+                                    : "border border-rule-strong bg-surface"
+                                }`}
+                              />
+                              <span
+                                className={`theme-label truncate ${
+                                  isActive ? "text-status-success" : "text-ink"
+                                }`}
+                              >
+                                {m.name}
+                              </span>
+                            </span>
+                            <span className="font-mono text-label text-ink-muted shrink-0">
+                              {formatCompactNumber(m.contextWindow)}
+                            </span>
+                          </div>
+                          <span className="font-mono text-label text-ink-muted truncate pl-4">
+                            {m.provider} / {m.id}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <span className="text-rule-strong text-label" aria-hidden="true">
+            /
+          </span>
+
+          {/* Skills Selector */}
+          <SkillsMenu />
+
+          <span className="hidden lg:inline text-rule-strong text-label" aria-hidden="true">
+            /
+          </span>
+
+          {/* Compact Telemetry */}
+          <span
+            data-tauri-drag-region
+            className="hidden lg:inline font-display font-bold text-[11px] tracking-[0.12em] text-ink-muted shrink-0"
+            title={`Session Total: ${totalTokens.toLocaleString()} tokens | Context: ${contextTokens.toLocaleString()} / ${contextWindow.toLocaleString()} (${contextPercent}%)`}
+          >
+            CH.{issueNumber}
+          </span>
+
+          <span className="hidden sm:inline text-rule-strong text-label" aria-hidden="true">
+            /
+          </span>
+
+          {/* Transport Mode */}
+          <div className="hidden sm:flex items-center gap-2 shrink-0">
+            {transportMode === "mock" && (
+              <span className="px-1.5 py-0.5 rounded-control border border-rule bg-surface-raised theme-label text-status-running">
+                MOCK
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => void switchMode(transportMode === "tauri" ? "mock" : "tauri")}
+              disabled={!tauriAvailable && transportMode === "mock"}
+              title={
+                tauriAvailable
+                  ? `Switch to ${transportMode === "tauri" ? "MOCK" : "TAURI"} transport`
+                  : "Browser preview — Tauri RPC backend requires macOS desktop app"
+              }
+              className={`theme-label theme-interactive ${
+                !tauriAvailable && transportMode === "mock"
+                  ? "text-ink-muted cursor-not-allowed"
+                  : "text-ink hover:text-status-success"
+              }`}
+            >
+              {transportMode === "tauri" ? "MOCK" : tauriAvailable ? "RPC" : "WEB"}
+            </button>
+          </div>
+
+          <span className="text-rule-strong text-label" aria-hidden="true">
+            /
+          </span>
+
+          {/* Quick Theme Switcher */}
+          <button
+            type="button"
+            onClick={() => void setTheme(nextTheme)}
+            aria-label={`Switch theme to ${THEME_LABELS[nextTheme]}`}
+            title={`Switch to ${THEME_LABELS[nextTheme]} theme`}
+            className="px-2 py-0.5 rounded-control border border-rule-strong bg-surface-raised theme-label text-ink hover:border-accent hover:text-accent theme-interactive shrink-0"
+          >
+            ⇄ {THEME_SHORT_LABELS[nextTheme]}
+          </button>
+
+          {/* Settings Trigger */}
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            aria-label="Open Pi executable settings"
+            title="Settings (⌘,)"
+            className="px-2.5 py-0.5 rounded-control border border-rule-strong bg-surface-raised theme-label text-ink hover:border-status-success hover:text-status-success theme-interactive shrink-0"
+          >
+            CFG
+          </button>
+        </div>
+
+        {/* 2px horizontal pink -> violet -> cyan gradient accent line */}
+        <div
+          aria-hidden="true"
+          className="absolute bottom-0 left-0 right-0 h-[2px] theme-header-accent"
+        />
+      </header>
+    );
+  }
 
   // =========================================================================
   // Vogue Editorial Masthead
@@ -392,12 +720,12 @@ export function HeaderBar({ onPickDirectoryRef }: HeaderBarProps) {
           {/* Quick Theme Switcher */}
           <button
             type="button"
-            onClick={() => void setTheme("bauhaus")}
-            aria-label="Switch theme to Bauhaus 1923"
-            title="Switch to Bauhaus 1923 theme"
+            onClick={() => void setTheme(nextTheme)}
+            aria-label={`Switch theme to ${THEME_LABELS[nextTheme]}`}
+            title={`Switch to ${THEME_LABELS[nextTheme]} theme`}
             className="py-1 theme-label text-ink hover:text-accent theme-interactive shrink-0"
           >
-            ⇄ BAUHAUS
+            ⇄ {THEME_SHORT_LABELS[nextTheme]}
           </button>
 
           <span className="text-ink-muted text-label" aria-hidden="true">
@@ -703,12 +1031,12 @@ export function HeaderBar({ onPickDirectoryRef }: HeaderBarProps) {
       {/* Quick Theme Switcher */}
       <button
         type="button"
-        onClick={() => void setTheme("vogue")}
-        aria-label="Switch theme to Vogue Editorial"
-        title="Switch to Vogue Editorial theme"
+        onClick={() => void setTheme(nextTheme)}
+        aria-label={`Switch theme to ${THEME_LABELS[nextTheme]}`}
+        title={`Switch to ${THEME_LABELS[nextTheme]} theme`}
         className="px-2.5 border-l-2 border-rule-strong bg-surface text-ink theme-label hover:bg-ink hover:text-accent-ink theme-interactive shrink-0"
       >
-        ⇄ VOGUE
+        ⇄ {THEME_SHORT_LABELS[nextTheme]}
       </button>
 
       {/* Settings Button */}

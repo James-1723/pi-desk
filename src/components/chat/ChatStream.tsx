@@ -5,7 +5,7 @@ import { AssistantMessageBlock } from "./AssistantMessageBlock";
 import { UserMessageBlock } from "./UserMessageBlock";
 
 export function ChatStream() {
-  const { isVogue } = useTheme();
+  const { isVogue, isSynthwave } = useTheme();
   const messages = usePiStore((s) => s.messages);
   const toolCalls = usePiStore((s) => s.toolCalls);
   const isStreaming = usePiStore((s) => s.isStreaming);
@@ -41,6 +41,120 @@ export function ChatStream() {
       bottomRef.current?.scrollIntoView({ behavior: "auto" });
     }
   }, [messages.length, lastBlockCount, lastTextLen, toolCount, isStreaming, autoScrollPaused]);
+
+  // =========================================================================
+  // Synthwave 1984 Outrun Chat Stream
+  // - Empty state ONLY: faint 8% violet perspective grid + semicircular sunset SVG
+  // - Conversation stream: strictly solid #0D0221 background (NO grid/gradient behind text)
+  // =========================================================================
+  if (isSynthwave) {
+    return (
+      <div className="relative flex-1 min-h-0 flex flex-col bg-surface">
+        <div
+          ref={containerRef}
+          onScroll={handleScroll}
+          className={`flex-1 overflow-y-auto px-6 sm:px-10 py-7 ${
+            messages.length === 0 ? "theme-perspective-grid" : "bg-surface"
+          }`}
+        >
+          {messages.length === 0 ? (
+            <div className="max-w-2xl mx-auto my-8 sm:my-14 flex flex-col items-center text-center gap-6">
+              {/* Semicircular Outrun Sunset (pink -> yellow gradient with horizontal slice lines) */}
+              <svg
+                width="180"
+                height="96"
+                viewBox="0 0 180 96"
+                aria-hidden="true"
+                className="shrink-0"
+              >
+                <defs>
+                  <linearGradient id="synthwave-sunset-grad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="var(--status-running)" />
+                    <stop offset="55%" stopColor="var(--accent)" />
+                    <stop offset="100%" stopColor="var(--rule-strong)" />
+                  </linearGradient>
+                  <clipPath id="synthwave-sunset-half">
+                    <rect x="0" y="0" width="180" height="86" />
+                  </clipPath>
+                </defs>
+                <circle
+                  cx="90"
+                  cy="86"
+                  r="76"
+                  fill="url(#synthwave-sunset-grad)"
+                  clipPath="url(#synthwave-sunset-half)"
+                />
+                {/* Horizontal synthwave cut lines */}
+                <rect x="10" y="44" width="160" height="3" fill="var(--surface)" />
+                <rect x="10" y="55" width="160" height="4" fill="var(--surface)" />
+                <rect x="10" y="67" width="160" height="5" fill="var(--surface)" />
+                <rect x="10" y="79" width="160" height="5" fill="var(--surface)" />
+                {/* Horizon line */}
+                <line
+                  x1="0"
+                  y1="88"
+                  x2="180"
+                  y2="88"
+                  stroke="var(--status-success)"
+                  strokeWidth="1.5"
+                />
+              </svg>
+
+              <div className="flex flex-col items-center gap-3">
+                <span className="theme-label text-status-success">
+                  PI OUTRUN WORKBENCH // 1984
+                </span>
+                <h1 className="theme-display-heavy text-[28px] sm:text-[34px] leading-tight text-ink theme-glow-text m-0">
+                  READY FOR INSTRUCTIONS
+                </h1>
+                <p className="text-body text-ink-soft max-w-xl m-0">
+                  Connected to{" "}
+                  <span className="font-mono text-mono text-ink">{cwd}</span>. Compose a
+                  prompt below or attach files to inspect code, review diffs, and run commands.
+                </p>
+              </div>
+
+              <div className="w-full grid grid-cols-1 sm:grid-cols-3 gap-3 text-left">
+                <div className="p-3.5 rounded-control border border-rule-strong bg-surface-raised">
+                  <div className="theme-label text-ink-muted mb-1">SEND PROMPT</div>
+                  <div className="font-mono text-caption text-ink">⌘↩</div>
+                </div>
+                <div className="p-3.5 rounded-control border border-rule-strong bg-surface-raised">
+                  <div className="theme-label text-ink-muted mb-1">ABORT RUN</div>
+                  <div className="font-mono text-caption text-ink">⌘. / ESC</div>
+                </div>
+                <div className="p-3.5 rounded-control border border-rule-strong bg-surface-raised">
+                  <div className="theme-label text-ink-muted mb-1">NEW SESSION</div>
+                  <div className="font-mono text-caption text-ink">⌘N</div>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="max-w-3xl mx-auto flex flex-col gap-5 pb-10">
+              {messages.map((msg) =>
+                msg.role === "user" ? (
+                  <UserMessageBlock key={msg.id} message={msg} />
+                ) : (
+                  <AssistantMessageBlock key={msg.id} message={msg} />
+                )
+              )}
+              <div ref={bottomRef} />
+            </div>
+          )}
+        </div>
+
+        {autoScrollPaused && (
+          <button
+            type="button"
+            onClick={scrollToLatest}
+            className="absolute right-8 bottom-5 px-4 py-2 rounded-control bg-surface-raised text-ink border border-accent theme-label hover:bg-accent hover:text-accent-ink theme-glow theme-interactive z-20"
+          >
+            ↓ LATEST
+          </button>
+        )}
+      </div>
+    );
+  }
 
   // =========================================================================
   // Vogue Editorial Chat Stream
