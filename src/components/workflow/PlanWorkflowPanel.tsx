@@ -75,6 +75,7 @@ export function PlanWorkflowPanel() {
   const setSecondarySidebarOpen = useLayoutStore((s) => s.setSecondarySidebarOpen);
   const piStreaming = usePiStore((s) => s.isStreaming);
   const cwd = usePiStore((s) => s.cwd);
+  const setSettingsOpen = usePiStore((s) => s.setSettingsOpen);
   const openExplorerFile = useExplorerStore((s) => s.openFile);
 
   const phase = useWorkflowStore((s) => s.phase);
@@ -88,6 +89,7 @@ export function PlanWorkflowPanel() {
   const statusNote = useWorkflowStore((s) => s.statusNote);
   const mockReviewOutcome = useWorkflowStore((s) => s.mockReviewOutcome);
 
+  const refreshClaudePath = useWorkflowStore((s) => s.refreshClaudePath);
   const setGoalInput = useWorkflowStore((s) => s.setGoalInput);
   const setMockReviewOutcome = useWorkflowStore((s) => s.setMockReviewOutcome);
   const clearError = useWorkflowStore((s) => s.clearError);
@@ -390,13 +392,29 @@ export function PlanWorkflowPanel() {
       <div className="flex-1 min-h-0 overflow-y-auto px-4 py-4 flex flex-col gap-4">
         {/* Tauri Claude CLI availability warning */}
         {inTauri && claudePathInfo && !claudePathInfo.path && (
-          <div className={subtleCardClass}>
-            <div className="theme-label text-status-error mb-1">CLAUDE CLI NOT FOUND</div>
+          <div className={`${subtleCardClass} flex flex-col gap-2`}>
+            <div className="theme-label text-status-error">CLAUDE CLI NOT FOUND</div>
             <p className="text-caption text-ink-soft m-0 leading-snug">
               Configure a custom <span className="font-mono text-ink">claude</span> binary path in
               Settings (<span className="font-mono">⌘,</span>) or install Claude Code CLI in your
               login <span className="font-mono">$PATH</span>.
             </p>
+            <div className="flex items-center gap-2 pt-0.5">
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(true)}
+                className={secondaryBtnClass}
+              >
+                OPEN SETTINGS
+              </button>
+              <button
+                type="button"
+                onClick={() => void refreshClaudePath()}
+                className={secondaryBtnClass}
+              >
+                RESCAN
+              </button>
+            </div>
           </div>
         )}
 

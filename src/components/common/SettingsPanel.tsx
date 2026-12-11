@@ -71,6 +71,7 @@ export function SettingsPanel() {
   const availableSkills = usePiStore((s) => s.availableSkills);
   const setSkillsDir = usePiStore((s) => s.setSkillsDir);
   const claudePathInfo = useWorkflowStore((s) => s.claudePathInfo);
+  const refreshClaudePath = useWorkflowStore((s) => s.refreshClaudePath);
   const setCustomClaudePath = useWorkflowStore((s) => s.setCustomClaudePath);
 
   const [draftPath, setDraftPath] = useState(piPathInfo?.customPath ?? "");
@@ -86,6 +87,12 @@ export function SettingsPanel() {
   useEffect(() => {
     setDraftClaudePath(claudePathInfo?.customPath ?? "");
   }, [claudePathInfo?.customPath, settingsOpen]);
+
+  useEffect(() => {
+    if (settingsOpen) {
+      void refreshClaudePath();
+    }
+  }, [settingsOpen, refreshClaudePath]);
 
   useEffect(() => {
     setDraftSkillsDir(skillsDir);

@@ -408,7 +408,7 @@ async fn resolve_claude_path(
 ) -> AppResult<ClaudePathInfo> {
     let merged_path = get_merged_path(&app, &pi_state).await;
     let custom_claude = read_custom_claude_path(&app);
-    Ok(claude::resolve_claude_path_info(merged_path, custom_claude))
+    Ok(claude::resolve_claude_path_info_async(merged_path, custom_claude).await)
 }
 
 #[tauri::command]
@@ -444,7 +444,7 @@ async fn set_custom_claude_path(
     store.save().map_err(|e| AppError::Store(e.to_string()))?;
 
     let merged_path = get_merged_path(&app, &pi_state).await;
-    Ok(claude::resolve_claude_path_info(merged_path, normalized))
+    Ok(claude::resolve_claude_path_info_async(merged_path, normalized).await)
 }
 
 #[tauri::command]

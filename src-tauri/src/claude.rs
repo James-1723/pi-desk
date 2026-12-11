@@ -224,9 +224,20 @@ impl ClaudeRuntimeState {
         json_schema: &str,
         cancel_rx: oneshot::Receiver<()>,
     ) -> AppResult<String> {
+        let effective_path = match claude_bin.parent().and_then(|p| p.to_str()) {
+            Some(parent) if !parent.is_empty() && !merged_path.split(':').any(|d| d == parent) => {
+                if merged_path.is_empty() {
+                    parent.to_string()
+                } else {
+                    format!("{}:{}", parent, merged_path)
+                }
+            }
+            _ => merged_path.to_string(),
+        };
+
         let mut cmd = Command::new(claude_bin);
         cmd.current_dir(work_dir)
-            .env("PATH", merged_path)
+            .env("PATH", effective_path)
             .args([
                 "-p",
                 "--output-format",
@@ -330,7 +341,194 @@ impl ClaudeRuntimeState {
     }
 }
 
-/// Finds `claude` binary checking optional custom override first, then `merged_path`.
+fn parse_semver_tuple(name: &str) -> (u64, u64, u64) {
+    let trimmed = name.trim().strip_prefix('v').unwrap_or(name.trim());
+    let mut parts = trimmed.split('.');
+    let major = parts.next().and_then(|p| p.parse::<u64>().ok()).unwrap_or(0);
+    let minor = parts.next().and_then(|p| p.parse::<u64>().ok()).unwrap_or(0);
+    let patch = parts
+        .next()
+        .and_then(|p| p.split('-').next())
+        .and_then(|p| p.parse::<u64>().ok())
+        .unwrap_or(0);
+    (major, minor, patch)
+}
+
+fn discover_versioned_claude_bins(base_dir: &Path, sub_rel: &[&str]) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(base_dir) else {
+        return Vec::new();
+    };
+    let mut versioned: Vec<((u64, u64, u64), PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let mut candidate = entry.path();
+        if !candidate.is_dir() {
+            continue;
+        }
+        for seg in sub_rel {
+            candidate = candidate.join(seg);
+        }
+        if is_executable_file(&candidate) {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            versioned.push((parse_semver_tuple(&name), candidate));
+        }
+    }
+    versioned.sort_by(|a, b| b.0.cmp(&a.0));
+    versioned.into_iter().map(|(_, p)| p).collect()
+}
+
+fn well_known_claude_candidates() -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+
+    if let Ok(home_str) = std::env::var("HOME") {
+        let home = PathBuf::from(&home_str);
+        // Official Claude Code local/native installer & common user bin locations
+        candidates.push(home.join(".claude").join("local").join("claude"));
+        candidates.push(
+            home.join(".claude")
+                .join("local")
+                .join("node_modules")
+                .join(".bin")
+                .join("claude"),
+        );
+        candidates.push(home.join(".claude").join("bin").join("claude"));
+        candidates.push(home.join(".local").join("bin").join("claude"));
+        candidates.push(home.join(".npm-global").join("bin").join("claude"));
+        candidates.push(home.join(".npm").join("bin").join("claude"));
+        candidates.push(home.join("Library").join("pnpm").join("claude"));
+        candidates.push(home.join(".local").join("share").join("pnpm").join("claude"));
+        candidates.push(home.join(".bun").join("bin").join("claude"));
+        candidates.push(home.join(".volta").join("bin").join("claude"));
+        candidates.push(home.join(".asdf").join("shims").join("claude"));
+        candidates.push(home.join(".local").join("share").join("mise").join("shims").join("claude"));
+        candidates.push(home.join(".mise").join("shims").join("claude"));
+        candidates.push(home.join(".fnm").join("current").join("bin").join("claude"));
+        candidates.push(
+            home.join("Library")
+                .join("Application Support")
+                .join("fnm")
+                .join("aliases")
+                .join("default")
+                .join("bin")
+                .join("claude"),
+        );
+
+        // Versioned fnm installations (macOS & XDG)
+        candidates.extend(discover_versioned_claude_bins(
+            &home
+                .join("Library")
+                .join("Application Support")
+                .join("fnm")
+                .join("node-versions"),
+            &["installation", "bin", "claude"],
+        ));
+        candidates.extend(discover_versioned_claude_bins(
+            &home
+                .join(".local")
+                .join("share")
+                .join("fnm")
+                .join("node-versions"),
+            &["installation", "bin", "claude"],
+        ));
+
+        // Claude Desktop bundled claude-code CLI on macOS (newest version first)
+        candidates.extend(discover_versioned_claude_bins(
+            &home
+                .join("Library")
+                .join("Application Support")
+                .join("Claude")
+                .join("claude-code"),
+            &["claude"],
+        ));
+    }
+
+    candidates.push(PathBuf::from("/opt/homebrew/bin/claude"));
+    candidates.push(PathBuf::from("/usr/local/bin/claude"));
+    candidates.push(PathBuf::from("/usr/bin/claude"));
+
+    candidates
+}
+
+fn strip_quotes(raw: &str) -> &str {
+    let s = raw.trim();
+    if s.len() >= 2
+        && ((s.starts_with('\'') && s.ends_with('\'')) || (s.starts_with('"') && s.ends_with('"')))
+    {
+        &s[1..s.len() - 1]
+    } else {
+        s
+    }
+}
+
+/// Extracts candidate executable paths from login-shell `whence`/`type`/`command -v`/`alias` output.
+pub fn extract_claude_candidates_from_shell_output(raw: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+
+        // Case 1: direct absolute or ~ path line
+        if trimmed.starts_with('/') || trimmed.starts_with("~/") {
+            let token = trimmed.split_whitespace().next().unwrap_or(trimmed);
+            out.push(expand_tilde(strip_quotes(token)));
+            continue;
+        }
+
+        // Case 2: alias definition: `alias claude='/path/to/claude'` or `claude='/path/to/claude'`
+        if let Some(after_eq) = trimmed.split_once('=').map(|(_, rhs)| rhs) {
+            let unquoted = strip_quotes(after_eq);
+            if let Some(first_tok) = unquoted.split_whitespace().next() {
+                let cleaned = strip_quotes(first_tok);
+                if cleaned.starts_with('/') || cleaned.starts_with("~/") {
+                    out.push(expand_tilde(cleaned));
+                    continue;
+                }
+            }
+        }
+
+        // Case 3: `claude is aliased to '/path/to/claude'` or `claude is /path/to/claude`
+        for marker in ["aliased to ", " is "] {
+            if let Some((_, rhs)) = trimmed.split_once(marker) {
+                let unquoted = strip_quotes(rhs);
+                if let Some(first_tok) = unquoted.split_whitespace().next() {
+                    let cleaned = strip_quotes(first_tok);
+                    if cleaned.starts_with('/') || cleaned.starts_with("~/") {
+                        out.push(expand_tilde(cleaned));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+async fn probe_claude_from_login_shell() -> Option<PathBuf> {
+    let shell = std::env::var("SHELL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "/bin/zsh".to_string());
+
+    let probe_cmd = "whence -p claude 2>/dev/null || type -P claude 2>/dev/null || command -v claude 2>/dev/null; alias claude 2>/dev/null || true";
+    let fut = Command::new(&shell)
+        .args(["-ilc", probe_cmd])
+        .kill_on_drop(true)
+        .output();
+
+    if let Ok(Ok(output)) = timeout(Duration::from_secs(4), fut).await {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        for candidate in extract_claude_candidates_from_shell_output(&stdout) {
+            if is_executable_file(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// Finds `claude` binary checking optional custom override first, then `merged_path`,
+/// then well-known Claude Code / Node / package-manager install locations.
 pub fn find_claude_binary(merged_path: &str, custom_path: Option<&str>) -> Option<PathBuf> {
     if let Some(custom) = custom_path.map(str::trim).filter(|s| !s.is_empty()) {
         let expanded = expand_tilde(custom);
@@ -349,11 +547,32 @@ pub fn find_claude_binary(merged_path: &str, custom_path: Option<&str>) -> Optio
         }
     }
 
+    for candidate in well_known_claude_candidates() {
+        if is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+
     None
 }
 
-pub fn resolve_claude_path_info(merged_path: String, custom_path: Option<String>) -> ClaudePathInfo {
-    let resolved = find_claude_binary(&merged_path, custom_path.as_deref());
+/// Async resolver that falls back to probing the user's interactive login shell
+/// (including zsh/bash aliases created by `claude migrate-installer`) if static paths miss.
+pub async fn resolve_claude_binary_async(
+    merged_path: &str,
+    custom_path: Option<&str>,
+) -> Option<PathBuf> {
+    if let Some(found) = find_claude_binary(merged_path, custom_path) {
+        return Some(found);
+    }
+    probe_claude_from_login_shell().await
+}
+
+pub async fn resolve_claude_path_info_async(
+    merged_path: String,
+    custom_path: Option<String>,
+) -> ClaudePathInfo {
+    let resolved = resolve_claude_binary_async(&merged_path, custom_path.as_deref()).await;
     ClaudePathInfo {
         path: resolved.map(|p| p.to_string_lossy().into_owned()),
         custom_path,
@@ -741,7 +960,8 @@ pub async fn generate_plan(
     goal: &str,
     existing_plan_md: Option<&str>,
 ) -> AppResult<ClaudePlanPayload> {
-    let claude_bin = find_claude_binary(merged_path, custom_claude_path)
+    let claude_bin = resolve_claude_binary_async(merged_path, custom_claude_path)
+        .await
         .ok_or(AppError::ClaudeNotFound)?;
     let prompt = build_planning_prompt(goal, existing_plan_md);
     let stdout = state
@@ -756,7 +976,8 @@ pub async fn review_step(
     custom_claude_path: Option<&str>,
     req: &ClaudeReviewRequest,
 ) -> AppResult<ClaudeReviewPayload> {
-    let claude_bin = find_claude_binary(merged_path, custom_claude_path)
+    let claude_bin = resolve_claude_binary_async(merged_path, custom_claude_path)
+        .await
         .ok_or(AppError::ClaudeNotFound)?;
     let prompt = build_review_prompt(req);
     let stdout = state
@@ -1001,5 +1222,37 @@ mod tests {
         assert_eq!(p2.verdict, "FAIL");
         assert_eq!(p2.issues, vec!["未處理空路徑"]);
         assert_eq!(p2.fixes, vec!["回傳 InvalidPath"]);
+    }
+
+    #[test]
+    fn extract_claude_candidates_handles_paths_and_shell_aliases() {
+        let output = "\
+/opt/homebrew/bin/claude
+claude='/Users/demo/.claude/local/claude'
+alias claude=\"/usr/local/bin/claude --dangerously-skip-permissions\"
+claude is aliased to '/Users/demo/.local/bin/claude'
+claude is /Users/demo/.bun/bin/claude
+";
+        let paths = extract_claude_candidates_from_shell_output(output);
+        let strs: Vec<String> = paths
+            .into_iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            strs,
+            vec![
+                "/opt/homebrew/bin/claude",
+                "/Users/demo/.claude/local/claude",
+                "/usr/local/bin/claude",
+                "/Users/demo/.local/bin/claude",
+                "/Users/demo/.bun/bin/claude",
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_semver_tuple_orders_versions_descending() {
+        assert!(parse_semver_tuple("v22.14.0") > parse_semver_tuple("v20.19.1"));
+        assert!(parse_semver_tuple("2.1.10-beta") > parse_semver_tuple("2.1.2"));
     }
 }
