@@ -40,3 +40,41 @@ export function extractTextFromToolContent(
     .map((c) => c.text ?? "")
     .join("\n");
 }
+
+export function formatRelativeTime(epochMs: number): string {
+  if (!Number.isFinite(epochMs) || epochMs <= 0) return "";
+  const now = Date.now();
+  const diffMs = Math.max(0, now - epochMs);
+  const mins = Math.floor(diffMs / 60_000);
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins}m ago`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h ago`;
+
+  const target = new Date(epochMs);
+  const today = new Date(now);
+  const yesterday = new Date(now - 86_400_000);
+  if (
+    target.getFullYear() === yesterday.getFullYear() &&
+    target.getMonth() === yesterday.getMonth() &&
+    target.getDate() === yesterday.getDate()
+  ) {
+    return "Yesterday";
+  }
+
+  const sameYear = target.getFullYear() === today.getFullYear();
+  return target.toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    ...(sameYear ? {} : { year: "numeric" }),
+  });
+}
+
+export function formatDateTimeShort(epochMs: number): string {
+  if (!Number.isFinite(epochMs) || epochMs <= 0) return "";
+  const d = new Date(epochMs);
+  const datePart = d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  return `${datePart}, ${hh}:${mm}`;
+}

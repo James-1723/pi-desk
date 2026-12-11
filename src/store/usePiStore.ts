@@ -4,8 +4,6 @@ import { load as loadStore } from "@tauri-apps/plugin-store";
 import { create } from "zustand";
 import { MockTransport } from "../pi/mockTransport";
 import type {
-  AgentMessage,
-  AssistantContentBlock,
   AssistantMessage,
   ImageContent,
   PiExitPayload,
@@ -20,13 +18,21 @@ import type {
   SkillsListPayload,
   ThinkingLevel,
   ToolCall,
-  ToolResultMessage,
-  Usage,
 } from "../pi/protocol";
 import { TauriTransport } from "../pi/tauriTransport";
 import { isTauriRuntime, type PiTransport, type TransportMode } from "../pi/transport";
 import { extractTextFromToolContent, isImageFilePath } from "../utils/pathFormat";
+import {
+  extractDiffText,
+  extractExitCode,
+  normalizeHistoryMessages,
+  type ChatMessage,
+  type ToolCallRecord,
+  type UiContentBlock,
+} from "../utils/sessionNormalize";
 import { useLayoutStore } from "./useLayoutStore";
+
+export type { ChatMessage, ToolCallRecord, UiContentBlock };
 
 const RECENT_CWDS_STORAGE_KEY = "luther_recent_cwds";
 const SKILLS_DIR_STORAGE_KEY = "luther_skills_dir";
@@ -82,40 +88,6 @@ export type ConnectionStatus =
   | "not_found"
   | "exited";
 
-export interface UiContentBlock {
-  type: "text" | "thinking" | "toolCall";
-  text?: string;
-  thinking?: string;
-  toolCallId?: string;
-  toolName?: string;
-  toolArgs?: Record<string, unknown>;
-}
-
-export interface ChatMessage {
-  id: string;
-  role: "user" | "assistant" | "system";
-  blocks: UiContentBlock[];
-  images?: ImageContent[];
-  timestamp: number;
-  isStreaming?: boolean;
-  stopReason?: string;
-  errorMessage?: string;
-  model?: string;
-  usage?: Usage;
-}
-
-export interface ToolCallRecord {
-  toolCallId: string;
-  toolName: string;
-  args: Record<string, unknown>;
-  status: "running" | "success" | "error";
-  outputText: string;
-  diffText?: string;
-  exitCode?: number | null;
-  durationMs?: number;
-  isError: boolean;
-}
-
 export interface StderrLogEntry {
   id: number;
   timestamp: string;
@@ -166,6 +138,7 @@ interface PiStoreState {
   sendPrompt: (text: string, attachedPaths: string[]) => Promise<void>;
   abort: () => Promise<void>;
   newSession: () => Promise<void>;
+  switchSession: (sessionPath: string) => Promise<boolean>;
   selectModel: (provider: string, modelId: string) => Promise<void>;
   restartPi: () => Promise<void>;
   setCustomPiPath: (path: string | null) => Promise<void>;
@@ -181,6 +154,7 @@ interface PiStoreState {
 
 let activeTransport: PiTransport | null = null;
 let transportCleanupFns: Array<() => void> = [];
+const pendingSwitchResolvers = new Map<string, (ok: boolean) => void>();
 let cmdSeq = 1;
 let logSeq = 1;
 let activeStreamingMsgId: string | null = null;
@@ -313,153 +287,6 @@ async function saveSelectedSkills(paths: string[] | null): Promise<void> {
       // ignore
     }
   }
-}
-
-function extractExitCode(
-  result: { details?: Record<string, unknown>; structuredContent?: Record<string, unknown> } | undefined,
-  outputText: string,
-  isError: boolean
-): number | null {
-  const sc = result?.structuredContent;
-  if (sc && typeof sc.exit_code === "number") return sc.exit_code;
-  const det = result?.details;
-  if (det && typeof det.exitCode === "number") return det.exitCode;
-  const match = outputText.match(/Command exited with code (\d+)/i);
-  if (match) return Number(match[1]);
-  return isError ? 1 : 0;
-}
-
-function extractDiffText(
-  toolName: string,
-  args: Record<string, unknown>,
-  details?: Record<string, unknown>
-): string | undefined {
-  if (details) {
-    if (typeof details.patch === "string" && details.patch.trim()) return details.patch;
-    if (typeof details.diff === "string" && details.diff.trim()) return details.diff;
-  }
-  if (toolName === "write" && typeof args.content === "string") {
-    const filePath = typeof args.path === "string" ? args.path : "new-file";
-    const lines = args.content.split("\n").map((l) => `+${l}`);
-    return `--- /dev/null\n+++ b/${filePath}\n@@ -0,0 +1,${lines.length} @@\n${lines.join("\n")}`;
-  }
-  if (toolName === "edit") {
-    const filePath = typeof args.path === "string" ? args.path : "file";
-    const edits = Array.isArray(args.edits) ? args.edits : [];
-    const hunks: string[] = [];
-    for (const e of edits) {
-      if (e && typeof e === "object") {
-        const rec = e as Record<string, unknown>;
-        const oldText = typeof rec.oldText === "string" ? rec.oldText : "";
-        const newText = typeof rec.newText === "string" ? rec.newText : "";
-        if (oldText || newText) {
-          hunks.push(
-            [
-              ...oldText.split("\n").map((l) => `-${l}`),
-              ...newText.split("\n").map((l) => `+${l}`),
-            ].join("\n")
-          );
-        }
-      }
-    }
-    if (hunks.length > 0) {
-      return `--- a/${filePath}\n+++ b/${filePath}\n@@ -1 +1 @@\n${hunks.join("\n")}`;
-    }
-  }
-  return undefined;
-}
-
-function normalizeHistoryMessages(rawMessages: AgentMessage[]): {
-  messages: ChatMessage[];
-  toolCalls: Record<string, ToolCallRecord>;
-} {
-  const messages: ChatMessage[] = [];
-  const toolCalls: Record<string, ToolCallRecord> = {};
-
-  rawMessages.forEach((msg, index) => {
-    const ts = typeof msg.timestamp === "number" ? msg.timestamp : Date.now();
-    if (msg.role === "user") {
-      const blocks: UiContentBlock[] = [];
-      const images: ImageContent[] = [];
-      if (typeof msg.content === "string") {
-        blocks.push({ type: "text", text: msg.content });
-      } else if (Array.isArray(msg.content)) {
-        for (const item of msg.content) {
-          if (item.type === "text") {
-            blocks.push({ type: "text", text: item.text });
-          } else if (item.type === "image") {
-            images.push(item);
-          }
-        }
-      }
-      messages.push({
-        id: `hist-user-${index}-${ts}`,
-        role: "user",
-        blocks,
-        images: images.length > 0 ? images : undefined,
-        timestamp: ts,
-      });
-    } else if (msg.role === "assistant") {
-      const aMsg = msg as AssistantMessage;
-      const blocks: UiContentBlock[] = [];
-      const contentArr = Array.isArray(aMsg.content) ? aMsg.content : [];
-      for (const part of contentArr as AssistantContentBlock[]) {
-        if (part.type === "thinking") {
-          blocks.push({ type: "thinking", thinking: part.thinking });
-        } else if (part.type === "text") {
-          blocks.push({ type: "text", text: part.text });
-        } else if (part.type === "toolCall") {
-          blocks.push({
-            type: "toolCall",
-            toolCallId: part.id,
-            toolName: part.name,
-            toolArgs: part.arguments ?? {},
-          });
-          if (!toolCalls[part.id]) {
-            toolCalls[part.id] = {
-              toolCallId: part.id,
-              toolName: part.name,
-              args: part.arguments ?? {},
-              status: "running",
-              outputText: "",
-              diffText: extractDiffText(part.name, part.arguments ?? {}),
-              isError: false,
-            };
-          }
-        }
-      }
-      messages.push({
-        id: `hist-asst-${index}-${ts}`,
-        role: "assistant",
-        blocks,
-        timestamp: ts,
-        isStreaming: false,
-        stopReason: aMsg.stopReason,
-        errorMessage: aMsg.errorMessage,
-        model: aMsg.model,
-        usage: aMsg.usage,
-      });
-    } else if (msg.role === "toolResult") {
-      const tr = msg as ToolResultMessage;
-      const outputText = extractTextFromToolContent(tr.content);
-      const existing = toolCalls[tr.toolCallId];
-      const args = existing?.args ?? {};
-      toolCalls[tr.toolCallId] = {
-        toolCallId: tr.toolCallId,
-        toolName: tr.toolName,
-        args,
-        status: tr.isError ? "error" : "success",
-        outputText,
-        diffText: extractDiffText(tr.toolName, args, tr.details) ?? existing?.diffText,
-        exitCode:
-          tr.toolName === "bash" ? extractExitCode(tr, outputText, tr.isError) : undefined,
-        durationMs: tr.durationMs,
-        isError: tr.isError,
-      };
-    }
-  });
-
-  return { messages, toolCalls };
 }
 
 function sendQuiet(cmd: RpcCommand): void {
@@ -611,6 +438,10 @@ export const usePiStore = create<PiStoreState>((set, get) => ({
     const mode = requestedMode ?? get().transportMode;
 
     // Tear down any previous transport cleanly
+    for (const resolve of pendingSwitchResolvers.values()) {
+      resolve(false);
+    }
+    pendingSwitchResolvers.clear();
     for (const fn of transportCleanupFns) {
       fn();
     }
@@ -639,6 +470,13 @@ export const usePiStore = create<PiStoreState>((set, get) => ({
       switch (record.type) {
         case "response": {
           if (!record.success) {
+            if (record.command === "switch_session" && record.id) {
+              const resolver = pendingSwitchResolvers.get(record.id);
+              if (resolver) {
+                pendingSwitchResolvers.delete(record.id);
+                resolver(false);
+              }
+            }
             set({ rpcError: `[${record.command}] ${record.error}` });
             return;
           }
@@ -697,6 +535,30 @@ export const usePiStore = create<PiStoreState>((set, get) => ({
                 });
                 refreshSessionTelemetry();
                 sendQuiet({ id: nextReqId("msgs"), type: "get_messages" });
+              }
+              break;
+            }
+            case "switch_session": {
+              const resolver = record.id ? pendingSwitchResolvers.get(record.id) : undefined;
+              if (record.id) {
+                pendingSwitchResolvers.delete(record.id);
+              }
+              if (!record.data.cancelled) {
+                activeStreamingMsgId = null;
+                set({
+                  messages: [],
+                  toolCalls: {},
+                  sessionTree: [],
+                  leafId: null,
+                  isStreaming: false,
+                  connectionStatus: "connected",
+                  rpcError: null,
+                });
+                refreshSessionTelemetry();
+                sendQuiet({ id: nextReqId("msgs"), type: "get_messages" });
+                resolver?.(true);
+              } else {
+                resolver?.(false);
               }
               break;
             }
@@ -1241,6 +1103,41 @@ export const usePiStore = create<PiStoreState>((set, get) => ({
       const msg = err instanceof Error ? err.message : String(err);
       set({ rpcError: msg });
     }
+  },
+
+  switchSession: async (sessionPath: string) => {
+    const trimmed = sessionPath.trim();
+    if (!trimmed || !activeTransport) return false;
+    if (get().isStreaming) {
+      set({ rpcError: "Finish or abort the active run before switching sessions." });
+      return false;
+    }
+
+    const reqId = nextReqId("switch");
+    return new Promise<boolean>((resolve) => {
+      const timeoutId = setTimeout(() => {
+        if (pendingSwitchResolvers.delete(reqId)) {
+          set({ rpcError: "Timed out waiting for switch_session response." });
+          resolve(false);
+        }
+      }, 10_000);
+
+      pendingSwitchResolvers.set(reqId, (ok) => {
+        clearTimeout(timeoutId);
+        resolve(ok);
+      });
+
+      void activeTransport!
+        .send({ id: reqId, type: "switch_session", sessionPath: trimmed })
+        .catch((err) => {
+          if (pendingSwitchResolvers.delete(reqId)) {
+            clearTimeout(timeoutId);
+            const msg = err instanceof Error ? err.message : String(err);
+            set({ rpcError: msg });
+            resolve(false);
+          }
+        });
+    });
   },
 
   selectModel: async (provider: string, modelId: string) => {

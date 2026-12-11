@@ -13,10 +13,12 @@ import { BottomPanel } from "./components/layout/BottomPanel";
 import { PanelResizeHandle } from "./components/layout/PanelResizeHandle";
 import { PrimarySidebar } from "./components/layout/PrimarySidebar";
 import { SecondarySidebar } from "./components/layout/SecondarySidebar";
+import { SessionPreviewPane } from "./components/sessions/SessionPreviewPane";
 import { isTauriRuntime } from "./pi/transport";
 import { useExplorerStore } from "./store/useExplorerStore";
 import { LAYOUT_BOUNDS, useLayoutStore } from "./store/useLayoutStore";
 import { usePiStore } from "./store/usePiStore";
+import { useSessionHistoryStore } from "./store/useSessionHistoryStore";
 
 function isMacPlatform(): boolean {
   if (typeof navigator === "undefined") return true;
@@ -26,6 +28,7 @@ function isMacPlatform(): boolean {
 export default function App() {
   const bootstrap = usePiStore((s) => s.bootstrap);
   const cwd = usePiStore((s) => s.cwd);
+  const transportMode = usePiStore((s) => s.transportMode);
   const piNotFound = usePiStore((s) => s.piNotFound);
   const isStreaming = usePiStore((s) => s.isStreaming);
   const settingsOpen = usePiStore((s) => s.settingsOpen);
@@ -40,6 +43,12 @@ export default function App() {
     activeCenterTab === "chat"
       ? null
       : (openTabs.find((t) => t.path === activeCenterTab) ?? null);
+
+  const syncSessions = useSessionHistoryStore((s) => s.syncWorkspace);
+  const isReviewingHistory = useSessionHistoryStore((s) =>
+    Boolean(s.previewPath || s.previewSession || s.previewLoading || s.previewError)
+  );
+  const clearPreview = useSessionHistoryStore((s) => s.clearPreview);
 
   const primarySidebarOpen = useLayoutStore((s) => s.primarySidebarOpen);
   const primarySidebarWidth = useLayoutStore((s) => s.primarySidebarWidth);
@@ -66,9 +75,15 @@ export default function App() {
     }
   }, [cwd, syncWorkspace]);
 
+  useEffect(() => {
+    if (cwd) {
+      void syncSessions(cwd);
+    }
+  }, [cwd, transportMode, syncSessions]);
+
   // Global keyboard shortcuts:
   // Existing:
-  //   ⌘. or Esc -> abort active run (or close settings)
+  //   ⌘. or Esc -> abort active run (or close settings / historical review)
   //   ⌘N -> new session
   //   ⌘O -> switch working directory
   // Workspace layout (browser / Mock mode; Tauri desktop uses native View menu accelerators):
@@ -94,6 +109,14 @@ export default function App() {
           e.preventDefault();
           setSettingsOpen(false);
           return;
+        }
+        if (e.key === "Escape" && isReviewingHistory) {
+          const activeTag = (document.activeElement as HTMLElement | null)?.tagName;
+          if (activeTag !== "INPUT" && activeTag !== "TEXTAREA") {
+            e.preventDefault();
+            clearPreview();
+            return;
+          }
         }
       }
 
@@ -175,7 +198,15 @@ export default function App() {
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [abort, isStreaming, newSession, settingsOpen, setSettingsOpen]);
+  }, [
+    abort,
+    clearPreview,
+    isReviewingHistory,
+    isStreaming,
+    newSession,
+    settingsOpen,
+    setSettingsOpen,
+  ]);
 
   const handleHorizontalLayoutChanged = (_layout: Layout, meta: LayoutChangedMeta) => {
     if (!meta.isUserInteraction) return;
@@ -259,10 +290,11 @@ export default function App() {
                   <ProcessExitBanner />
 
                   {activeFileTab && <FilePreviewPane tab={activeFileTab} />}
+                  {!activeFileTab && isReviewingHistory && <SessionPreviewPane />}
 
                   <div
                     className={
-                      activeFileTab
+                      activeFileTab || isReviewingHistory
                         ? "hidden"
                         : "flex-1 min-h-0 flex flex-col overflow-hidden"
                     }

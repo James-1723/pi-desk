@@ -1,6 +1,7 @@
 pub mod error;
 pub mod explorer;
 pub mod pi;
+pub mod sessions;
 
 use crate::error::{AppError, AppResult};
 use crate::explorer::{FileTreeNode, ReadFilePayload, WorkspaceWatcherState};
@@ -9,6 +10,7 @@ use crate::pi::process::{PiRuntimeState, PiStatusPayload};
 use crate::pi::skills::{
     discover_skills, SkillsListPayload, DEFAULT_SKILLS_DIR, SELECTED_SKILLS_KEY, SKILLS_DIR_KEY,
 };
+use crate::sessions::{SessionDetailPayload, SessionListPayload};
 use base64::Engine;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -317,6 +319,20 @@ fn unwatch_workspace(state: State<'_, WorkspaceWatcherState>) -> AppResult<()> {
     Ok(())
 }
 
+#[tauri::command]
+async fn list_pi_sessions(cwd: String, scope: Option<String>) -> AppResult<SessionListPayload> {
+    tokio::task::spawn_blocking(move || sessions::list_pi_sessions(&cwd, scope.as_deref()))
+        .await
+        .map_err(|e| AppError::Io(std::io::Error::new(std::io::ErrorKind::Other, e.to_string())))?
+}
+
+#[tauri::command]
+async fn read_pi_session(path: String) -> AppResult<SessionDetailPayload> {
+    tokio::task::spawn_blocking(move || sessions::read_pi_session(&path))
+        .await
+        .map_err(|e| AppError::Io(std::io::Error::new(std::io::ErrorKind::Other, e.to_string())))?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -392,7 +408,9 @@ pub fn run() {
             read_workspace_file,
             reveal_in_finder,
             watch_workspace,
-            unwatch_workspace
+            unwatch_workspace,
+            list_pi_sessions,
+            read_pi_session
         ])
         .build(tauri::generate_context!())
         .expect("error while building Luther Tauri application");
