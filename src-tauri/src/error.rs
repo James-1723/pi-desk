@@ -26,6 +26,9 @@ pub enum AppError {
 
     #[error("Unsupported image format: {0}")]
     UnsupportedImage(String),
+
+    #[error("Workspace watcher error: {0}")]
+    Watcher(String),
 }
 
 impl AppError {
@@ -39,6 +42,7 @@ impl AppError {
             Self::Io(_) => "IO_ERROR",
             Self::Store(_) => "STORE_ERROR",
             Self::UnsupportedImage(_) => "UNSUPPORTED_IMAGE",
+            Self::Watcher(_) => "WATCHER_ERROR",
         }
     }
 }

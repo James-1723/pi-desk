@@ -4,6 +4,8 @@ import { ChatStream } from "./components/chat/ChatStream";
 import { PiNotFoundView } from "./components/common/PiNotFoundView";
 import { ProcessExitBanner } from "./components/common/ProcessExitBanner";
 import { SettingsPanel } from "./components/common/SettingsPanel";
+import { FilePreviewPane } from "./components/explorer/FilePreviewPane";
+import { WorkspaceTabBar } from "./components/explorer/WorkspaceTabBar";
 import { HeaderBar } from "./components/header/HeaderBar";
 import { PromptInput } from "./components/input/PromptInput";
 import { ActivityBar } from "./components/layout/ActivityBar";
@@ -12,6 +14,7 @@ import { PanelResizeHandle } from "./components/layout/PanelResizeHandle";
 import { PrimarySidebar } from "./components/layout/PrimarySidebar";
 import { SecondarySidebar } from "./components/layout/SecondarySidebar";
 import { isTauriRuntime } from "./pi/transport";
+import { useExplorerStore } from "./store/useExplorerStore";
 import { LAYOUT_BOUNDS, useLayoutStore } from "./store/useLayoutStore";
 import { usePiStore } from "./store/usePiStore";
 
@@ -22,12 +25,21 @@ function isMacPlatform(): boolean {
 
 export default function App() {
   const bootstrap = usePiStore((s) => s.bootstrap);
+  const cwd = usePiStore((s) => s.cwd);
   const piNotFound = usePiStore((s) => s.piNotFound);
   const isStreaming = usePiStore((s) => s.isStreaming);
   const settingsOpen = usePiStore((s) => s.settingsOpen);
   const abort = usePiStore((s) => s.abort);
   const newSession = usePiStore((s) => s.newSession);
   const setSettingsOpen = usePiStore((s) => s.setSettingsOpen);
+
+  const syncWorkspace = useExplorerStore((s) => s.syncWorkspace);
+  const openTabs = useExplorerStore((s) => s.openTabs);
+  const activeCenterTab = useExplorerStore((s) => s.activeCenterTab);
+  const activeFileTab =
+    activeCenterTab === "chat"
+      ? null
+      : (openTabs.find((t) => t.path === activeCenterTab) ?? null);
 
   const primarySidebarOpen = useLayoutStore((s) => s.primarySidebarOpen);
   const primarySidebarWidth = useLayoutStore((s) => s.primarySidebarWidth);
@@ -47,6 +59,12 @@ export default function App() {
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
+
+  useEffect(() => {
+    if (cwd) {
+      void syncWorkspace(cwd);
+    }
+  }, [cwd, syncWorkspace]);
 
   // Global keyboard shortcuts:
   // Existing:
@@ -237,16 +255,27 @@ export default function App() {
                 className="min-h-0 w-full overflow-hidden"
               >
                 <main className="h-full w-full flex flex-col overflow-hidden bg-surface">
+                  <WorkspaceTabBar />
                   <ProcessExitBanner />
 
-                  {piNotFound ? (
-                    <PiNotFoundView />
-                  ) : (
-                    <>
-                      <ChatStream />
-                      <PromptInput />
-                    </>
-                  )}
+                  {activeFileTab && <FilePreviewPane tab={activeFileTab} />}
+
+                  <div
+                    className={
+                      activeFileTab
+                        ? "hidden"
+                        : "flex-1 min-h-0 flex flex-col overflow-hidden"
+                    }
+                  >
+                    {piNotFound ? (
+                      <PiNotFoundView />
+                    ) : (
+                      <>
+                        <ChatStream />
+                        <PromptInput />
+                      </>
+                    )}
+                  </div>
                 </main>
               </Panel>
 

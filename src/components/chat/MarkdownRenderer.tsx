@@ -1,38 +1,8 @@
 import { useEffect, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { createHighlighter, type Highlighter } from "shiki";
 import { useTheme } from "../../styles/theme";
-
-const PRELOADED_LANGS = [
-  "typescript",
-  "tsx",
-  "javascript",
-  "jsx",
-  "rust",
-  "bash",
-  "sh",
-  "json",
-  "css",
-  "html",
-  "markdown",
-  "python",
-  "toml",
-  "yaml",
-  "diff",
-] as const;
-
-let highlighterPromise: Promise<Highlighter> | null = null;
-
-function getHighlighter(): Promise<Highlighter> {
-  if (!highlighterPromise) {
-    highlighterPromise = createHighlighter({
-      themes: ["min-light", "synthwave-84"],
-      langs: [...PRELOADED_LANGS],
-    });
-  }
-  return highlighterPromise;
-}
+import { getSharedHighlighter } from "../../utils/shikiHighlighter";
 
 interface ShikiCodeBlockProps {
   language: string;
@@ -49,7 +19,7 @@ function ShikiCodeBlock({ language, code }: ShikiCodeBlockProps) {
     let active = true;
     const normalizedLang = language.toLowerCase().trim() || "text";
 
-    getHighlighter()
+    getSharedHighlighter()
       .then((hl) => {
         if (!active) return;
         const loaded = hl.getLoadedLanguages();
