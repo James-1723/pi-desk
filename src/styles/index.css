@@ -603,6 +603,30 @@
   font-size: 13px;
 }
 
+.theme-shiki-numbered pre {
+  padding: 12px 16px 16px 0;
+  min-height: 100%;
+}
+
+.theme-shiki-numbered code {
+  counter-reset: shiki-line;
+  display: inline-block;
+  min-width: 100%;
+}
+
+.theme-shiki-numbered code .line::before {
+  counter-increment: shiki-line;
+  content: counter(shiki-line);
+  display: inline-block;
+  width: 3.25rem;
+  margin-right: 1.25rem;
+  padding-right: 0.75rem;
+  text-align: right;
+  color: var(--terminal-muted);
+  border-right: 1px solid var(--rule);
+  user-select: none;
+}
+
 /* Markdown typography */
 .theme-markdown p {
   margin: 0 0 0.85rem 0;

@@ -1,6 +1,7 @@
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { useEffect, useRef, useState } from "react";
 import { isTauriRuntime } from "../../pi/transport";
+import { useExplorerStore } from "../../store/useExplorerStore";
 import { usePiStore } from "../../store/usePiStore";
 import { useTheme } from "../../styles/theme";
 import { isImageFilePath } from "../../utils/pathFormat";
@@ -12,6 +13,8 @@ export function PromptInput() {
   const cwd = usePiStore((s) => s.cwd);
   const sendPrompt = usePiStore((s) => s.sendPrompt);
   const abort = usePiStore((s) => s.abort);
+  const pendingAttachCount = useExplorerStore((s) => s.pendingAttachPaths.length);
+  const consumePendingAttachPaths = useExplorerStore((s) => s.consumePendingAttachPaths);
 
   const [text, setText] = useState("");
   const [attachedPaths, setAttachedPaths] = useState<string[]>([]);
@@ -21,6 +24,23 @@ export function PromptInput() {
     connectionStatus === "not_found" ||
     connectionStatus === "exited" ||
     connectionStatus === "connecting";
+
+  // Consume paths attached from Explorer context menu or file preview pane
+  useEffect(() => {
+    if (pendingAttachCount === 0) return;
+    const incoming = consumePendingAttachPaths();
+    if (incoming.length === 0) return;
+    setAttachedPaths((prev) => {
+      const next = [...prev];
+      for (const p of incoming) {
+        if (!next.includes(p)) next.push(p);
+      }
+      return next;
+    });
+    requestAnimationFrame(() => {
+      textareaRef.current?.focus();
+    });
+  }, [pendingAttachCount, consumePendingAttachPaths]);
 
   // Auto-grow up to 12 lines (~264px at 22px line-height)
   useEffect(() => {

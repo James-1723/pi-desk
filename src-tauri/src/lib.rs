@@ -1,7 +1,9 @@
 pub mod error;
+pub mod explorer;
 pub mod pi;
 
 use crate::error::{AppError, AppResult};
+use crate::explorer::{FileTreeNode, ReadFilePayload, WorkspaceWatcherState};
 use crate::pi::path::{PiPathInfo, CUSTOM_PI_PATH_KEY, SETTINGS_STORE_FILE};
 use crate::pi::process::{PiRuntimeState, PiStatusPayload};
 use crate::pi::skills::{
@@ -9,6 +11,7 @@ use crate::pi::skills::{
 };
 use base64::Engine;
 use serde::Serialize;
+use std::collections::HashMap;
 use std::path::Path;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
@@ -279,10 +282,46 @@ fn build_native_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     )
 }
 
+#[tauri::command]
+fn list_workspace_tree(cwd: String, show_hidden: Option<bool>) -> AppResult<Vec<FileTreeNode>> {
+    explorer::list_workspace_tree(&cwd, show_hidden.unwrap_or(false))
+}
+
+#[tauri::command]
+async fn get_git_status(cwd: String) -> AppResult<HashMap<String, String>> {
+    explorer::get_git_status(&cwd).await
+}
+
+#[tauri::command]
+async fn read_workspace_file(cwd: String, path: String) -> AppResult<ReadFilePayload> {
+    explorer::read_workspace_file(&cwd, &path).await
+}
+
+#[tauri::command]
+fn reveal_in_finder(path: String) -> AppResult<()> {
+    explorer::reveal_in_finder(&path)
+}
+
+#[tauri::command]
+fn watch_workspace(
+    app: AppHandle,
+    state: State<'_, WorkspaceWatcherState>,
+    cwd: String,
+) -> AppResult<()> {
+    state.watch(&app, cwd)
+}
+
+#[tauri::command]
+fn unwatch_workspace(state: State<'_, WorkspaceWatcherState>) -> AppResult<()> {
+    state.stop();
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
         .manage(PiRuntimeState::new())
+        .manage(WorkspaceWatcherState::new())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(tauri_plugin_shell::init())
@@ -330,6 +369,8 @@ pub fn run() {
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { .. } = event {
                 let app_handle = window.app_handle().clone();
+                let watcher = app_handle.state::<WorkspaceWatcherState>();
+                watcher.stop();
                 tauri::async_runtime::block_on(async move {
                     let state = app_handle.state::<PiRuntimeState>();
                     state.stop_current().await;
@@ -345,7 +386,13 @@ pub fn run() {
             resolve_pi_path,
             set_custom_pi_path,
             list_skills,
-            read_file_as_image
+            read_file_as_image,
+            list_workspace_tree,
+            get_git_status,
+            read_workspace_file,
+            reveal_in_finder,
+            watch_workspace,
+            unwatch_workspace
         ])
         .build(tauri::generate_context!())
         .expect("error while building Luther Tauri application");
@@ -353,6 +400,8 @@ pub fn run() {
     app.run(|app_handle, event| {
         if let RunEvent::ExitRequested { .. } | RunEvent::Exit = event {
             let handle = app_handle.clone();
+            let watcher = handle.state::<WorkspaceWatcherState>();
+            watcher.stop();
             tauri::async_runtime::block_on(async move {
                 let state = handle.state::<PiRuntimeState>();
                 state.stop_current().await;
