@@ -216,14 +216,43 @@ fn build_native_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             &MenuItem::with_id(
                 app,
                 "toggle-sidebar",
-                "Toggle Session Sidebar",
+                "Toggle Primary Sidebar",
                 true,
                 Some("CmdOrCtrl+B"),
             )?,
             &MenuItem::with_id(
                 app,
+                "open-explorer",
+                "Show Explorer",
+                true,
+                Some("CmdOrCtrl+Shift+E"),
+            )?,
+            &MenuItem::with_id(
+                app,
+                "toggle-secondary-sidebar",
+                "Toggle Plan Sidebar",
+                true,
+                Some("CmdOrCtrl+Alt+B"),
+            )?,
+            &PredefinedMenuItem::separator(app)?,
+            &MenuItem::with_id(
+                app,
+                "toggle-bottom-panel",
+                "Toggle Bottom Panel",
+                true,
+                Some("CmdOrCtrl+J"),
+            )?,
+            &MenuItem::with_id(
+                app,
+                "toggle-terminal",
+                "Toggle Terminal",
+                true,
+                Some("Ctrl+Backquote"),
+            )?,
+            &MenuItem::with_id(
+                app,
                 "toggle-logs",
-                "Toggle Stderr Log Drawer",
+                "Toggle Stderr Log",
                 true,
                 Some("CmdOrCtrl+L"),
             )?,
@@ -281,8 +310,20 @@ pub fn run() {
             "toggle-sidebar" => {
                 let _ = app.emit("luther-menu-action", "toggle-sidebar");
             }
+            "open-explorer" => {
+                let _ = app.emit("luther-menu-action", "open-explorer");
+            }
+            "toggle-bottom-panel" => {
+                let _ = app.emit("luther-menu-action", "toggle-bottom-panel");
+            }
+            "toggle-terminal" => {
+                let _ = app.emit("luther-menu-action", "toggle-terminal");
+            }
             "toggle-logs" => {
                 let _ = app.emit("luther-menu-action", "toggle-logs");
+            }
+            "toggle-secondary-sidebar" => {
+                let _ = app.emit("luther-menu-action", "toggle-secondary-sidebar");
             }
             _ => {}
         })

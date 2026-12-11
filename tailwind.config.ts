@@ -28,6 +28,7 @@ const config: Config = {
         "accent-soft": "var(--accent-soft)",
         rule: "var(--rule)",
         "rule-strong": "var(--rule-strong)",
+        "splitter-hover": "var(--splitter-hover)",
         "status-running": "var(--status-running)",
         "status-running-ink": "var(--status-running-ink)",
         "status-success": "var(--status-success)",

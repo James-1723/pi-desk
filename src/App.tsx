@@ -1,13 +1,24 @@
 import { useEffect, useRef } from "react";
+import { Group, Panel, usePanelRef, type Layout, type LayoutChangedMeta } from "react-resizable-panels";
 import { ChatStream } from "./components/chat/ChatStream";
 import { PiNotFoundView } from "./components/common/PiNotFoundView";
 import { ProcessExitBanner } from "./components/common/ProcessExitBanner";
 import { SettingsPanel } from "./components/common/SettingsPanel";
-import { StderrLogDrawer } from "./components/common/StderrLogDrawer";
 import { HeaderBar } from "./components/header/HeaderBar";
 import { PromptInput } from "./components/input/PromptInput";
-import { Sidebar } from "./components/sidebar/Sidebar";
+import { ActivityBar } from "./components/layout/ActivityBar";
+import { BottomPanel } from "./components/layout/BottomPanel";
+import { PanelResizeHandle } from "./components/layout/PanelResizeHandle";
+import { PrimarySidebar } from "./components/layout/PrimarySidebar";
+import { SecondarySidebar } from "./components/layout/SecondarySidebar";
+import { isTauriRuntime } from "./pi/transport";
+import { LAYOUT_BOUNDS, useLayoutStore } from "./store/useLayoutStore";
 import { usePiStore } from "./store/usePiStore";
+
+function isMacPlatform(): boolean {
+  if (typeof navigator === "undefined") return true;
+  return /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+}
 
 export default function App() {
   const bootstrap = usePiStore((s) => s.bootstrap);
@@ -18,17 +29,42 @@ export default function App() {
   const newSession = usePiStore((s) => s.newSession);
   const setSettingsOpen = usePiStore((s) => s.setSettingsOpen);
 
+  const primarySidebarOpen = useLayoutStore((s) => s.primarySidebarOpen);
+  const primarySidebarWidth = useLayoutStore((s) => s.primarySidebarWidth);
+  const bottomPanelOpen = useLayoutStore((s) => s.bottomPanelOpen);
+  const bottomPanelHeight = useLayoutStore((s) => s.bottomPanelHeight);
+  const secondarySidebarOpen = useLayoutStore((s) => s.secondarySidebarOpen);
+  const secondarySidebarWidth = useLayoutStore((s) => s.secondarySidebarWidth);
+  const setPrimarySidebarWidth = useLayoutStore((s) => s.setPrimarySidebarWidth);
+  const setBottomPanelHeight = useLayoutStore((s) => s.setBottomPanelHeight);
+  const setSecondarySidebarWidth = useLayoutStore((s) => s.setSecondarySidebarWidth);
+
+  const primaryPanelRef = usePanelRef();
+  const secondaryPanelRef = usePanelRef();
+  const bottomPanelRef = usePanelRef();
   const pickDirectoryRef = useRef<(() => Promise<void>) | null>(null);
 
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
 
-  // Global macOS keyboard shortcuts:
-  // ⌘. or Esc -> abort active run (or close settings)
-  // ⌘N -> new session
-  // ⌘O -> switch working directory
+  // Global keyboard shortcuts:
+  // Existing:
+  //   ⌘. or Esc -> abort active run (or close settings)
+  //   ⌘N -> new session
+  //   ⌘O -> switch working directory
+  // Workspace layout (browser / Mock mode; Tauri desktop uses native View menu accelerators):
+  //   ⌘B -> toggle Primary Sidebar
+  //   ⌘J -> toggle Bottom Panel
+  //   ⌘⌥B -> toggle Secondary Sidebar (Plan)
+  //   ⌘⇧E -> open Explorer
+  //   Ctrl+` -> toggle & focus Terminal tab
+  //   ⌘L -> toggle & focus Log tab
+  //   ⌘, -> toggle Settings
   useEffect(() => {
+    const isMac = isMacPlatform();
+    const hasNativeMenu = isTauriRuntime();
+
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey && e.key === ".") || e.key === "Escape") {
         if (isStreaming) {
@@ -54,6 +90,68 @@ export default function App() {
       if (e.metaKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "o") {
         e.preventDefault();
         void pickDirectoryRef.current?.();
+        return;
+      }
+
+      // Skip menu-bound shortcuts inside Tauri to prevent double-firing with native menu accelerators
+      if (hasNativeMenu) return;
+
+      const mod = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      const key = e.key.toLowerCase();
+      const layout = useLayoutStore.getState();
+
+      // Ctrl+` -> toggle & focus Terminal tab
+      if (
+        e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !e.shiftKey &&
+        (e.key === "`" || e.code === "Backquote")
+      ) {
+        e.preventDefault();
+        layout.toggleBottomPanelTab("terminal");
+        return;
+      }
+
+      if (!mod) return;
+
+      // ⌘⌥B -> toggle Secondary Sidebar (check e.code because macOS Option+B produces "∫")
+      if (e.altKey && !e.shiftKey && (key === "b" || e.code === "KeyB")) {
+        e.preventDefault();
+        layout.toggleSecondarySidebar();
+        return;
+      }
+
+      // ⌘⇧E -> open Explorer
+      if (e.shiftKey && !e.altKey && (key === "e" || e.code === "KeyE")) {
+        e.preventDefault();
+        layout.openExplorer();
+        return;
+      }
+
+      if (e.shiftKey || e.altKey) return;
+
+      if (key === "b" || e.code === "KeyB") {
+        e.preventDefault();
+        layout.togglePrimarySidebar();
+        return;
+      }
+
+      if (key === "j" || e.code === "KeyJ") {
+        e.preventDefault();
+        layout.toggleBottomPanel();
+        return;
+      }
+
+      if (key === "l" || e.code === "KeyL") {
+        e.preventDefault();
+        layout.toggleBottomPanelTab("log");
+        return;
+      }
+
+      if (e.key === ",") {
+        e.preventDefault();
+        setSettingsOpen(!settingsOpen);
       }
     };
 
@@ -61,31 +159,141 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [abort, isStreaming, newSession, settingsOpen, setSettingsOpen]);
 
+  const handleHorizontalLayoutChanged = (_layout: Layout, meta: LayoutChangedMeta) => {
+    if (!meta.isUserInteraction) return;
+    const primarySize = primaryPanelRef.current?.getSize();
+    if (primarySize && primarySize.inPixels > 0) {
+      setPrimarySidebarWidth(primarySize.inPixels);
+    }
+    const secondarySize = secondaryPanelRef.current?.getSize();
+    if (secondarySize && secondarySize.inPixels > 0) {
+      setSecondarySidebarWidth(secondarySize.inPixels);
+    }
+  };
+
+  const handleVerticalLayoutChanged = (_layout: Layout, meta: LayoutChangedMeta) => {
+    if (!meta.isUserInteraction) return;
+    const bottomSize = bottomPanelRef.current?.getSize();
+    if (bottomSize && bottomSize.inPixels > 0) {
+      setBottomPanelHeight(bottomSize.inPixels);
+    }
+  };
+
   return (
     <div className="h-screen w-screen flex flex-col bg-surface text-ink overflow-hidden">
       {/* Top Telemetry Header Bar (draggable, traffic-light inset) */}
       <HeaderBar onPickDirectoryRef={pickDirectoryRef} />
 
-      {/* Asymmetric Modular Grid Workspace */}
+      {/* VS Code-style Resizable Workspace Shell */}
       <div className="flex-1 min-h-0 flex items-stretch overflow-hidden">
-        {/* Left Session & Branch Tree Sidebar */}
-        <Sidebar />
+        {/* Far-left Activity Bar */}
+        <ActivityBar />
 
-        {/* Central Stream + Prompt Column */}
-        <main className="flex-1 min-w-0 flex flex-col overflow-hidden bg-surface">
-          <ProcessExitBanner />
-
-          {piNotFound ? (
-            <PiNotFoundView />
-          ) : (
+        {/* Resizable Horizontal Panel Group: Primary Sidebar | Center Workspace | Secondary Sidebar */}
+        <Group
+          id="luther-workspace-horizontal"
+          orientation="horizontal"
+          onLayoutChanged={handleHorizontalLayoutChanged}
+          className="flex-1 min-w-0 h-full overflow-hidden"
+        >
+          {primarySidebarOpen && (
             <>
-              <ChatStream />
-              <PromptInput />
+              <Panel
+                id="primary-sidebar"
+                panelRef={primaryPanelRef}
+                defaultSize={primarySidebarWidth}
+                minSize={LAYOUT_BOUNDS.primarySidebar.min}
+                maxSize={LAYOUT_BOUNDS.primarySidebar.max}
+                groupResizeBehavior="preserve-pixel-size"
+                className="min-w-0 h-full overflow-hidden"
+              >
+                <PrimarySidebar />
+              </Panel>
+              <PanelResizeHandle
+                id="primary-splitter"
+                orientation="horizontal"
+                ariaLabel="Resize primary sidebar"
+              />
             </>
           )}
 
-          <StderrLogDrawer />
-        </main>
+          {/* Center Column: Chat Stream + Optional Resizable Bottom Panel */}
+          <Panel
+            id="center-workspace"
+            minSize={320}
+            groupResizeBehavior="preserve-relative-size"
+            className="min-w-0 h-full overflow-hidden"
+          >
+            <Group
+              id="luther-workspace-vertical"
+              orientation="vertical"
+              onLayoutChanged={handleVerticalLayoutChanged}
+              className="w-full h-full overflow-hidden"
+            >
+              <Panel
+                id="chat-main"
+                minSize={200}
+                groupResizeBehavior="preserve-relative-size"
+                className="min-h-0 w-full overflow-hidden"
+              >
+                <main className="h-full w-full flex flex-col overflow-hidden bg-surface">
+                  <ProcessExitBanner />
+
+                  {piNotFound ? (
+                    <PiNotFoundView />
+                  ) : (
+                    <>
+                      <ChatStream />
+                      <PromptInput />
+                    </>
+                  )}
+                </main>
+              </Panel>
+
+              {bottomPanelOpen && (
+                <>
+                  <PanelResizeHandle
+                    id="bottom-splitter"
+                    orientation="vertical"
+                    ariaLabel="Resize bottom panel"
+                  />
+                  <Panel
+                    id="bottom-panel"
+                    panelRef={bottomPanelRef}
+                    defaultSize={bottomPanelHeight}
+                    minSize={LAYOUT_BOUNDS.bottomPanel.min}
+                    maxSize={LAYOUT_BOUNDS.bottomPanel.max}
+                    groupResizeBehavior="preserve-pixel-size"
+                    className="min-h-0 w-full overflow-hidden"
+                  >
+                    <BottomPanel />
+                  </Panel>
+                </>
+              )}
+            </Group>
+          </Panel>
+
+          {secondarySidebarOpen && (
+            <>
+              <PanelResizeHandle
+                id="secondary-splitter"
+                orientation="horizontal"
+                ariaLabel="Resize plan sidebar"
+              />
+              <Panel
+                id="secondary-sidebar"
+                panelRef={secondaryPanelRef}
+                defaultSize={secondarySidebarWidth}
+                minSize={LAYOUT_BOUNDS.secondarySidebar.min}
+                maxSize={LAYOUT_BOUNDS.secondarySidebar.max}
+                groupResizeBehavior="preserve-pixel-size"
+                className="min-w-0 h-full overflow-hidden"
+              >
+                <SecondarySidebar />
+              </Panel>
+            </>
+          )}
+        </Group>
 
         {/* Solid Docked Settings Drawer (no translucent backdrop) */}
         <SettingsPanel />

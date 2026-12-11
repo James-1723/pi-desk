@@ -3,7 +3,11 @@ import { useTheme } from "../../styles/theme";
 import { formatCompactNumber } from "../../utils/pathFormat";
 import { BranchTreeSvg } from "./BranchTreeSvg";
 
-export function Sidebar() {
+interface SidebarProps {
+  embedded?: boolean;
+}
+
+export function Sidebar({ embedded = false }: SidebarProps = {}) {
   const { isVogue, isSynthwave } = useTheme();
   const sidebarOpen = usePiStore((s) => s.sidebarOpen);
   const sessionId = usePiStore((s) => s.sessionId);
@@ -15,7 +19,7 @@ export function Sidebar() {
   const isStreaming = usePiStore((s) => s.isStreaming);
   const newSession = usePiStore((s) => s.newSession);
 
-  if (!sidebarOpen) return null;
+  if (!embedded && !sidebarOpen) return null;
 
   const contextTokens = stats?.contextUsage?.tokens ?? 0;
   const contextWindow = stats?.contextUsage?.contextWindow ?? currentModel?.contextWindow ?? 200_000;
@@ -40,7 +44,11 @@ export function Sidebar() {
     return (
       <aside
         aria-label="Session and branch tree"
-        className="w-[272px] lg:w-[292px] max-w-[85vw] shrink-0 bg-surface-raised border-r border-rule-strong flex flex-col h-full overflow-hidden"
+        className={
+          embedded
+            ? "w-full h-full bg-surface-raised flex flex-col overflow-hidden"
+            : "w-[272px] lg:w-[292px] max-w-[85vw] shrink-0 bg-surface-raised border-r border-rule-strong flex flex-col h-full overflow-hidden"
+        }
       >
         {/* Session Masthead + New Session */}
         <div className="px-5 pt-5 pb-4 border-b border-rule flex flex-col gap-3">
@@ -175,7 +183,11 @@ export function Sidebar() {
     return (
       <aside
         aria-label="Session and branch tree"
-        className="w-[272px] lg:w-[292px] max-w-[85vw] shrink-0 bg-surface border-r border-rule flex flex-col h-full overflow-hidden"
+        className={
+          embedded
+            ? "w-full h-full bg-surface flex flex-col overflow-hidden"
+            : "w-[272px] lg:w-[292px] max-w-[85vw] shrink-0 bg-surface border-r border-rule flex flex-col h-full overflow-hidden"
+        }
       >
         {/* Session Masthead + New Session */}
         <div className="px-6 pt-6 pb-5 border-b border-rule flex flex-col gap-3">
@@ -298,7 +310,11 @@ export function Sidebar() {
   return (
     <aside
       aria-label="Session and branch tree"
-      className="w-[260px] lg:w-[280px] max-w-[85vw] shrink-0 bg-surface-subtle border-r-2 border-rule-strong flex flex-col h-full overflow-hidden"
+      className={
+        embedded
+          ? "w-full h-full bg-surface-subtle flex flex-col overflow-hidden"
+          : "w-[260px] lg:w-[280px] max-w-[85vw] shrink-0 bg-surface-subtle border-r-2 border-rule-strong flex flex-col h-full overflow-hidden"
+      }
     >
       {/* Top solid primary block with NEW SESSION button */}
       <div className="bg-status-error border-b-2 border-rule-strong p-4 flex flex-col gap-3">

@@ -77,6 +77,7 @@
   --selection: #0C0C0C;
   --selection-ink: #FAF8F5;
   --caret: #0C0C0C;
+  --splitter-hover: #0C0C0C;
 
   /* Diff & Terminal semantic tokens */
   --diff-bg: rgba(12, 12, 12, 0.03);
@@ -151,6 +152,7 @@
   --selection: #111111;
   --selection-ink: #FAF7EE;
   --caret: #1D4ED8;
+  --splitter-hover: #1D4ED8;
 
   /* Diff & Terminal semantic tokens */
   --diff-bg: #EAE4D3;
@@ -229,6 +231,7 @@
   --selection: #FF2A85;
   --selection-ink: #0D0221;
   --caret: #00F0FF;
+  --splitter-hover: #00F0FF;
 
   /* Diff & Terminal semantic tokens (code text strictly ink #F2E9FF, no neon body text) */
   --diff-bg: #14072F;
@@ -495,6 +498,81 @@
     width: 38%;
     background-color: var(--status-running);
     animation: editorial-hairline 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  }
+
+  /* Resizable panel splitter — semantic hairline that highlights with --splitter-hover */
+  .workspace-splitter {
+    position: relative;
+    flex-shrink: 0;
+    background-color: var(--rule);
+    transition-property: background-color;
+    transition-duration: var(--theme-dur);
+    transition-timing-function: var(--theme-ease);
+  }
+
+  .workspace-splitter::after {
+    content: "";
+    position: absolute;
+    pointer-events: none;
+    background-color: transparent;
+    transition-property: background-color;
+    transition-duration: var(--theme-dur);
+    transition-timing-function: var(--theme-ease);
+  }
+
+  .workspace-splitter[data-orientation="horizontal"] {
+    width: 1px;
+    height: 100%;
+  }
+
+  .workspace-splitter[data-orientation="horizontal"]::after {
+    top: 0;
+    bottom: 0;
+    left: -1px;
+    right: -1px;
+  }
+
+  .workspace-splitter[data-orientation="vertical"] {
+    height: 1px;
+    width: 100%;
+  }
+
+  .workspace-splitter[data-orientation="vertical"]::after {
+    left: 0;
+    right: 0;
+    top: -1px;
+    bottom: -1px;
+  }
+
+  [data-theme="bauhaus"] .workspace-splitter {
+    background-color: var(--rule-strong);
+  }
+
+  [data-theme="bauhaus"] .workspace-splitter[data-orientation="horizontal"] {
+    width: 2px;
+  }
+
+  [data-theme="bauhaus"] .workspace-splitter[data-orientation="vertical"] {
+    height: 2px;
+  }
+
+  [data-theme="synthwave"] .workspace-splitter {
+    background-color: var(--rule-strong);
+  }
+
+  .workspace-splitter:hover,
+  .workspace-splitter[data-separator="hover"],
+  .workspace-splitter[data-separator="active"],
+  .workspace-splitter[data-separator="focus"] {
+    background-color: var(--splitter-hover);
+    z-index: 20;
+  }
+
+  .workspace-splitter:hover::after,
+  .workspace-splitter[data-separator="hover"]::after,
+  .workspace-splitter[data-separator="active"]::after,
+  .workspace-splitter[data-separator="focus"]::after {
+    background-color: var(--splitter-hover);
   }
 }
 

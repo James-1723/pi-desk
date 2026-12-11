@@ -2,18 +2,51 @@ import { useEffect, useRef } from "react";
 import { usePiStore } from "../../store/usePiStore";
 import { useTheme } from "../../styles/theme";
 
-export function StderrLogDrawer() {
+interface StderrLogDrawerProps {
+  embedded?: boolean;
+}
+
+export function StderrLogDrawer({ embedded = false }: StderrLogDrawerProps = {}) {
   const { isVogue, isSynthwave } = useTheme();
   const logsOpen = usePiStore((s) => s.logsOpen);
   const stderrLogs = usePiStore((s) => s.stderrLogs);
   const toggleLogs = usePiStore((s) => s.toggleLogs);
   const scrollRef = useRef<HTMLDivElement>(null);
 
+  const isVisible = embedded || logsOpen;
+
   useEffect(() => {
-    if (logsOpen && scrollRef.current) {
+    if (isVisible && scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
-  }, [logsOpen, stderrLogs.length]);
+  }, [isVisible, stderrLogs.length]);
+
+  if (embedded) {
+    const paddingClass = isSynthwave ? "px-5 py-3" : isVogue ? "px-6 py-3" : "p-3";
+    return (
+      <div
+        ref={scrollRef}
+        className={`h-full w-full bg-terminal-bg text-terminal-text overflow-y-auto ${paddingClass} font-mono text-caption leading-relaxed`}
+      >
+        {stderrLogs.length === 0 ? (
+          <div className="font-mono text-caption text-terminal-muted">
+            (No stderr diagnostics received)
+          </div>
+        ) : (
+          stderrLogs.map((entry) => (
+            <div key={entry.id} className="whitespace-pre-wrap break-all">
+              <span
+                className={`${!isVogue && !isSynthwave ? "font-bold " : ""}text-terminal-muted mr-2`}
+              >
+                [{entry.timestamp}]
+              </span>
+              <span>{entry.line}</span>
+            </div>
+          ))
+        )}
+      </div>
+    );
+  }
 
   if (isSynthwave) {
     return (

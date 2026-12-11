@@ -26,6 +26,7 @@ import type {
 import { TauriTransport } from "../pi/tauriTransport";
 import { isTauriRuntime, type PiTransport, type TransportMode } from "../pi/transport";
 import { extractTextFromToolContent, isImageFilePath } from "../utils/pathFormat";
+import { useLayoutStore } from "./useLayoutStore";
 
 const RECENT_CWDS_STORAGE_KEY = "luther_recent_cwds";
 const SKILLS_DIR_STORAGE_KEY = "luther_skills_dir";
@@ -508,8 +509,10 @@ export const usePiStore = create<PiStoreState>((set, get) => ({
   processExitInfo: null,
   rpcError: null,
 
-  sidebarOpen: true,
-  logsOpen: false,
+  sidebarOpen: useLayoutStore.getState().primarySidebarOpen,
+  logsOpen:
+    useLayoutStore.getState().bottomPanelOpen &&
+    useLayoutStore.getState().bottomPanelTab === "log",
   settingsOpen: false,
 
   bootstrap: async () => {
@@ -525,9 +528,32 @@ export const usePiStore = create<PiStoreState>((set, get) => ({
     if (tauri) {
       // Listen for native menu events and pi_not_found emitted by Rust startup
       void listen<string>("luther-menu-action", (ev) => {
-        if (ev.payload === "open-settings") set({ settingsOpen: true });
-        if (ev.payload === "toggle-sidebar") set((s) => ({ sidebarOpen: !s.sidebarOpen }));
-        if (ev.payload === "toggle-logs") set((s) => ({ logsOpen: !s.logsOpen }));
+        const layout = useLayoutStore.getState();
+        switch (ev.payload) {
+          case "open-settings":
+            set({ settingsOpen: true });
+            break;
+          case "toggle-sidebar":
+            layout.togglePrimarySidebar();
+            break;
+          case "toggle-logs":
+            layout.toggleBottomPanelTab("log");
+            break;
+          case "toggle-bottom-panel":
+            layout.toggleBottomPanel();
+            break;
+          case "toggle-secondary-sidebar":
+            layout.toggleSecondarySidebar();
+            break;
+          case "open-explorer":
+            layout.openExplorer();
+            break;
+          case "toggle-terminal":
+            layout.toggleBottomPanelTab("terminal");
+            break;
+          default:
+            break;
+        }
       });
       void listen<PiPathInfo>("pi_not_found", (ev) => {
         set({
@@ -1298,7 +1324,19 @@ export const usePiStore = create<PiStoreState>((set, get) => ({
   },
 
   clearRpcError: () => set({ rpcError: null }),
-  toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
-  toggleLogs: () => set((s) => ({ logsOpen: !s.logsOpen })),
+  toggleSidebar: () => useLayoutStore.getState().togglePrimarySidebar(),
+  toggleLogs: () => useLayoutStore.getState().toggleBottomPanelTab("log"),
   setSettingsOpen: (open: boolean) => set({ settingsOpen: open }),
 }));
+
+useLayoutStore.subscribe((layout) => {
+  const nextSidebarOpen = layout.primarySidebarOpen;
+  const nextLogsOpen = layout.bottomPanelOpen && layout.bottomPanelTab === "log";
+  const cur = usePiStore.getState();
+  if (cur.sidebarOpen !== nextSidebarOpen || cur.logsOpen !== nextLogsOpen) {
+    usePiStore.setState({
+      sidebarOpen: nextSidebarOpen,
+      logsOpen: nextLogsOpen,
+    });
+  }
+});

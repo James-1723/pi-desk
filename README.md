@@ -93,15 +93,20 @@ export APPLE_TEAM_ID="YOUR_TEAM_ID"
 | Shortcut | Action |
 |---|---|
 | `⌘↩` | Send prompt |
-| `⌘.` or `Esc` | Abort active run (`abort`) |
+| `⌘.` or `Esc` | Abort active run (`abort`) or close Settings |
 | `⌘N` | New session (`new_session`) |
 | `⌘O` | Switch working directory |
-| `⌘B` | Toggle Session & Branch Tree sidebar |
-| `⌘L` | Toggle bottom `LOG` (stderr) drawer |
+| `⌘B` | Toggle Primary Sidebar (Sessions / Explorer) |
+| `⌘⇧E` | Open Explorer in Primary Sidebar |
+| `⌘J` | Toggle Bottom Panel |
+| `` Ctrl+` `` | Toggle and focus Terminal tab in Bottom Panel |
+| `⌘L` | Toggle and focus `LOG` (stderr) tab in Bottom Panel |
+| `⌘⌥B` | Toggle Secondary Sidebar (Plan & Review) |
 | `⌘,` | Open Pi executable path settings |
 
 ## Architecture Notes
 
 - **Zero Node/WebSocket middleman**: Rust (`src-tauri/src/pi/`) directly spawns `pi --mode rpc`, resolves login-shell `$PATH` (`$SHELL -ilc 'printf "%s" "$PATH"'` + Homebrew/Volta/nvm fallbacks), frames stdout strictly on LF (`0x0A`) so `U+2028`/`U+2029` inside JSON strings never corrupt records, and terminates the child cleanly on window close / app exit.
+- **Resizable Workspace Shell**: Built with `react-resizable-panels` (Activity Bar, Primary Sidebar, Center Chat Stream, Bottom Panel with Terminal & Stderr Log tabs, Secondary Plan Sidebar) and persisted across restarts via `localStorage` + `tauri-plugin-store` (`luther-settings.json`).
 - **Session Branch Tree (`get_tree`)**: Pi RPC mode exposes `get_tree` (read-only tree inspection), `fork`, `clone`, and `switch_session`, but does **not** expose an in-session `navigateTree` command. Accordingly, Luther renders the full SVG branch tree with active-path highlighting and marks individual tree nodes as disabled with an explicit protocol note.
-- **Offline Typography**: `@fontsource/space-grotesk` and `@fontsource/jetbrains-mono` are bundled locally into the app with zero external CDN dependencies.
+- **Offline Typography**: `@fontsource/bodoni-moda`, `@fontsource/inter`, `@fontsource/space-grotesk`, `@fontsource/orbitron`, `@fontsource/rajdhani`, and `@fontsource/jetbrains-mono` are bundled locally into the app with zero external CDN dependencies.
