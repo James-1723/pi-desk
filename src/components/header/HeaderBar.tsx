@@ -1,6 +1,7 @@
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { useEffect, useRef, useState } from "react";
 import { isTauriRuntime } from "../../pi/transport";
+import { useLayoutStore } from "../../store/useLayoutStore";
 import { usePiStore } from "../../store/usePiStore";
 import { useTheme, getNextTheme, type ThemeId } from "../../styles/theme";
 import { formatCompactNumber, formatLastTwoSegments } from "../../utils/pathFormat";
@@ -22,6 +23,110 @@ const THEME_SHORT_LABELS: Record<ThemeId, string> = {
   synthwave: "SYNTH",
 };
 
+function PanelToggleIcon({
+  position,
+  active,
+}: {
+  position: "left" | "bottom" | "right";
+  active: boolean;
+}) {
+  return (
+    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+      <rect x="1.25" y="1.75" width="11.5" height="10.5" stroke="currentColor" strokeWidth="1.25" />
+      {position === "left" && (
+        <>
+          <line x1="5" y1="1.75" x2="5" y2="12.25" stroke="currentColor" strokeWidth="1.25" />
+          {active && <rect x="1.75" y="2.25" width="2.75" height="9.5" fill="currentColor" />}
+        </>
+      )}
+      {position === "bottom" && (
+        <>
+          <line x1="1.25" y1="8.75" x2="12.75" y2="8.75" stroke="currentColor" strokeWidth="1.25" />
+          {active && <rect x="1.75" y="9.25" width="10.5" height="2.5" fill="currentColor" />}
+        </>
+      )}
+      {position === "right" && (
+        <>
+          <line x1="9" y1="1.75" x2="9" y2="12.25" stroke="currentColor" strokeWidth="1.25" />
+          {active && <rect x="9.5" y="2.25" width="2.75" height="9.5" fill="currentColor" />}
+        </>
+      )}
+    </svg>
+  );
+}
+
+function LayoutToggleGroup({ variant }: { variant: "vogue" | "bauhaus" | "synthwave" }) {
+  const primarySidebarOpen = useLayoutStore((s) => s.primarySidebarOpen);
+  const bottomPanelOpen = useLayoutStore((s) => s.bottomPanelOpen);
+  const secondarySidebarOpen = useLayoutStore((s) => s.secondarySidebarOpen);
+  const togglePrimarySidebar = useLayoutStore((s) => s.togglePrimarySidebar);
+  const toggleBottomPanel = useLayoutStore((s) => s.toggleBottomPanel);
+  const toggleSecondarySidebar = useLayoutStore((s) => s.toggleSecondarySidebar);
+
+  const items: Array<{
+    position: "left" | "bottom" | "right";
+    active: boolean;
+    onClick: () => void;
+    label: string;
+    title: string;
+  }> = [
+    {
+      position: "left",
+      active: primarySidebarOpen,
+      onClick: togglePrimarySidebar,
+      label: primarySidebarOpen ? "Hide primary sidebar" : "Show primary sidebar",
+      title: "Toggle Primary Sidebar (⌘B)",
+    },
+    {
+      position: "bottom",
+      active: bottomPanelOpen,
+      onClick: toggleBottomPanel,
+      label: bottomPanelOpen ? "Hide bottom panel" : "Show bottom panel",
+      title: "Toggle Bottom Panel (⌘J)",
+    },
+    {
+      position: "right",
+      active: secondarySidebarOpen,
+      onClick: toggleSecondarySidebar,
+      label: secondarySidebarOpen ? "Hide plan sidebar" : "Show plan sidebar",
+      title: "Toggle Plan Sidebar (⌘⌥B)",
+    },
+  ];
+
+  return (
+    <div role="group" aria-label="Workspace panel toggles" className="flex items-center gap-1">
+      {items.map((item) => {
+        const btnClass =
+          variant === "synthwave"
+            ? item.active
+              ? "h-7 w-7 rounded-control border border-status-success bg-surface-raised text-status-success theme-interactive flex items-center justify-center"
+              : "h-7 w-7 rounded-control border border-rule-strong bg-surface-raised text-ink-soft hover:border-status-success hover:text-status-success theme-interactive flex items-center justify-center"
+            : variant === "vogue"
+              ? item.active
+                ? "relative z-10 h-7 w-7 border border-ink bg-ink text-accent-ink theme-interactive flex items-center justify-center"
+                : "h-7 w-7 border border-rule bg-surface text-ink-soft hover:border-ink hover:text-ink hover:z-10 theme-interactive flex items-center justify-center"
+              : item.active
+                ? "relative z-10 h-7 w-7 border border-rule bg-ink text-accent-ink theme-interactive flex items-center justify-center"
+                : "h-7 w-7 border border-rule bg-surface-elevated text-ink hover:bg-ink hover:text-accent-ink hover:z-10 theme-interactive flex items-center justify-center";
+
+        return (
+          <button
+            key={item.position}
+            type="button"
+            onClick={item.onClick}
+            aria-pressed={item.active}
+            aria-label={item.label}
+            title={item.title}
+            className={btnClass}
+          >
+            <PanelToggleIcon position={item.position} active={item.active} />
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 export function HeaderBar({ onPickDirectoryRef }: HeaderBarProps) {
   const { theme, isVogue, isSynthwave, setTheme } = useTheme();
   const nextTheme = getNextTheme(theme);
@@ -34,13 +139,11 @@ export function HeaderBar({ onPickDirectoryRef }: HeaderBarProps) {
   const currentModel = usePiStore((s) => s.currentModel);
   const stats = usePiStore((s) => s.stats);
   const messagesCount = usePiStore((s) => s.messages.length);
-  const sidebarOpen = usePiStore((s) => s.sidebarOpen);
   const isStreaming = usePiStore((s) => s.isStreaming);
 
   const switchCwd = usePiStore((s) => s.switchCwd);
   const selectModel = usePiStore((s) => s.selectModel);
   const switchMode = usePiStore((s) => s.switchMode);
-  const toggleSidebar = usePiStore((s) => s.toggleSidebar);
   const setSettingsOpen = usePiStore((s) => s.setSettingsOpen);
 
   const [cwdMenuOpen, setCwdMenuOpen] = useState(false);
@@ -152,16 +255,7 @@ export function HeaderBar({ onPickDirectoryRef }: HeaderBarProps) {
             tauriAvailable ? "pl-[84px]" : "pl-4"
           } flex items-center gap-3 shrink-0`}
         >
-          <button
-            type="button"
-            onClick={toggleSidebar}
-            aria-expanded={sidebarOpen}
-            aria-label={sidebarOpen ? "Collapse sidebar" : "Expand sidebar"}
-            title="Toggle Sidebar (⌘B)"
-            className="h-7 w-7 rounded-control border border-rule-strong bg-surface-raised text-ink-soft hover:border-status-success hover:text-status-success theme-interactive flex items-center justify-center text-caption"
-          >
-            {sidebarOpen ? "‹" : "›"}
-          </button>
+          <LayoutToggleGroup variant="synthwave" />
 
           <div data-tauri-drag-region className="flex items-baseline gap-2.5">
             <span
@@ -452,16 +546,7 @@ export function HeaderBar({ onPickDirectoryRef }: HeaderBarProps) {
             tauriAvailable ? "pl-[84px]" : "pl-6"
           } flex items-center gap-4 shrink-0`}
         >
-          <button
-            type="button"
-            onClick={toggleSidebar}
-            aria-expanded={sidebarOpen}
-            aria-label={sidebarOpen ? "Collapse sidebar" : "Expand sidebar"}
-            title="Toggle Sidebar (⌘B)"
-            className="h-7 w-7 border border-rule bg-surface text-ink-soft hover:border-ink hover:text-ink theme-interactive flex items-center justify-center text-caption"
-          >
-            {sidebarOpen ? "‹" : "›"}
-          </button>
+          <LayoutToggleGroup variant="vogue" />
 
           <div data-tauri-drag-region className="flex items-baseline gap-3">
             <span
@@ -784,16 +869,7 @@ export function HeaderBar({ onPickDirectoryRef }: HeaderBarProps) {
           tauriAvailable ? "pl-[84px]" : "pl-3"
         } pr-3 border-r-2 border-rule-strong flex items-center gap-2 shrink-0`}
       >
-        <button
-          type="button"
-          onClick={toggleSidebar}
-          aria-expanded={sidebarOpen}
-          aria-label={sidebarOpen ? "Collapse sidebar" : "Expand sidebar"}
-          title="Toggle Sidebar (⌘B)"
-          className="h-7 px-2 border border-rule bg-surface-elevated text-ink theme-label hover:bg-ink hover:text-accent-ink theme-interactive"
-        >
-          {sidebarOpen ? "◀" : "▶"}
-        </button>
+        <LayoutToggleGroup variant="bauhaus" />
 
         <span
           className={`inline-block w-3 h-3 rounded-full border border-rule shrink-0 ${dotColorClass}`}
