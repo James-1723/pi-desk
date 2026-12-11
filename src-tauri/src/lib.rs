@@ -2,6 +2,7 @@ pub mod error;
 pub mod explorer;
 pub mod pi;
 pub mod sessions;
+pub mod terminal;
 
 use crate::error::{AppError, AppResult};
 use crate::explorer::{FileTreeNode, ReadFilePayload, WorkspaceWatcherState};
@@ -11,6 +12,7 @@ use crate::pi::skills::{
     discover_skills, SkillsListPayload, DEFAULT_SKILLS_DIR, SELECTED_SKILLS_KEY, SKILLS_DIR_KEY,
 };
 use crate::sessions::{SessionDetailPayload, SessionListPayload};
+use crate::terminal::{TerminalManager, TerminalSpawnPayload};
 use base64::Engine;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -333,11 +335,58 @@ async fn read_pi_session(path: String) -> AppResult<SessionDetailPayload> {
         .map_err(|e| AppError::Io(std::io::Error::new(std::io::ErrorKind::Other, e.to_string())))?
 }
 
+#[tauri::command]
+async fn terminal_spawn(
+    app: AppHandle,
+    terminal_state: State<'_, TerminalManager>,
+    pi_state: State<'_, PiRuntimeState>,
+    cwd: String,
+    cols: Option<u16>,
+    rows: Option<u16>,
+) -> AppResult<TerminalSpawnPayload> {
+    let merged_path = {
+        let guard = pi_state.path_cache.lock().await;
+        guard.as_ref().map(|cached| cached.merged_path.clone())
+    };
+    terminal_state.spawn(&app, cwd, cols, rows, merged_path)
+}
+
+#[tauri::command]
+fn terminal_write(
+    terminal_state: State<'_, TerminalManager>,
+    id: String,
+    data: String,
+) -> AppResult<()> {
+    terminal_state.write(&id, &data)
+}
+
+#[tauri::command]
+fn terminal_resize(
+    terminal_state: State<'_, TerminalManager>,
+    id: String,
+    cols: u16,
+    rows: u16,
+) -> AppResult<()> {
+    terminal_state.resize(&id, cols, rows)
+}
+
+#[tauri::command]
+fn terminal_kill(terminal_state: State<'_, TerminalManager>, id: String) -> AppResult<()> {
+    terminal_state.kill(&id)
+}
+
+#[tauri::command]
+fn terminal_kill_all(terminal_state: State<'_, TerminalManager>) -> AppResult<()> {
+    terminal_state.kill_all();
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
         .manage(PiRuntimeState::new())
         .manage(WorkspaceWatcherState::new())
+        .manage(TerminalManager::new())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(tauri_plugin_shell::init())
@@ -387,6 +436,8 @@ pub fn run() {
                 let app_handle = window.app_handle().clone();
                 let watcher = app_handle.state::<WorkspaceWatcherState>();
                 watcher.stop();
+                let terminals = app_handle.state::<TerminalManager>();
+                terminals.kill_all();
                 tauri::async_runtime::block_on(async move {
                     let state = app_handle.state::<PiRuntimeState>();
                     state.stop_current().await;
@@ -410,7 +461,12 @@ pub fn run() {
             watch_workspace,
             unwatch_workspace,
             list_pi_sessions,
-            read_pi_session
+            read_pi_session,
+            terminal_spawn,
+            terminal_write,
+            terminal_resize,
+            terminal_kill,
+            terminal_kill_all
         ])
         .build(tauri::generate_context!())
         .expect("error while building Luther Tauri application");
@@ -420,6 +476,8 @@ pub fn run() {
             let handle = app_handle.clone();
             let watcher = handle.state::<WorkspaceWatcherState>();
             watcher.stop();
+            let terminals = handle.state::<TerminalManager>();
+            terminals.kill_all();
             tauri::async_runtime::block_on(async move {
                 let state = handle.state::<PiRuntimeState>();
                 state.stop_current().await;

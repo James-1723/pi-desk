@@ -19,6 +19,7 @@ import { useExplorerStore } from "./store/useExplorerStore";
 import { LAYOUT_BOUNDS, useLayoutStore } from "./store/useLayoutStore";
 import { usePiStore } from "./store/usePiStore";
 import { useSessionHistoryStore } from "./store/useSessionHistoryStore";
+import { useTerminalStore } from "./store/useTerminalStore";
 
 function isMacPlatform(): boolean {
   if (typeof navigator === "undefined") return true;
@@ -80,6 +81,14 @@ export default function App() {
       void syncSessions(cwd);
     }
   }, [cwd, transportMode, syncSessions]);
+
+  useEffect(() => {
+    const onBeforeUnload = () => {
+      void useTerminalStore.getState().disposeAll();
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, []);
 
   // Global keyboard shortcuts:
   // Existing:
@@ -151,6 +160,10 @@ export default function App() {
       ) {
         e.preventDefault();
         layout.toggleBottomPanelTab("terminal");
+        const nextLayout = useLayoutStore.getState();
+        if (nextLayout.bottomPanelOpen && nextLayout.bottomPanelTab === "terminal") {
+          useTerminalStore.getState().requestFocus();
+        }
         return;
       }
 

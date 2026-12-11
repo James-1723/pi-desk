@@ -29,6 +29,9 @@ pub enum AppError {
 
     #[error("Workspace watcher error: {0}")]
     Watcher(String),
+
+    #[error("Terminal error: {0}")]
+    Terminal(String),
 }
 
 impl AppError {
@@ -43,6 +46,7 @@ impl AppError {
             Self::Store(_) => "STORE_ERROR",
             Self::UnsupportedImage(_) => "UNSUPPORTED_IMAGE",
             Self::Watcher(_) => "WATCHER_ERROR",
+            Self::Terminal(_) => "TERMINAL_ERROR",
         }
     }
 }
