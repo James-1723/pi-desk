@@ -587,11 +587,11 @@ export class MockTransport implements PiTransport {
       };
       this.messages.push(finalMsg);
 
+      this.isStreaming = false;
       this.emit({ type: "message_end", message: finalMsg });
       this.emit({ type: "turn_end", message: finalMsg, toolResults: [] });
       this.emit({ type: "agent_end", messages: [finalMsg], willRetry: false });
       this.emit({ type: "agent_settled", aborted: false });
-      this.isStreaming = false;
       this.emitStderr("[mock-pi] Turn settled — exit_code=0");
     }, 2_350);
   }
@@ -787,11 +787,11 @@ export class MockTransport implements PiTransport {
       this.messages.push(finalMsg);
       this.appendTreeNode("assistant", `Mock response (${this.currentModel.name})`);
 
+      this.isStreaming = false;
       this.emit({ type: "message_end", message: finalMsg });
       this.emit({ type: "turn_end", message: finalMsg, toolResults: [] });
       this.emit({ type: "agent_end", messages: [finalMsg], willRetry: false });
       this.emit({ type: "agent_settled", aborted: false });
-      this.isStreaming = false;
       this.emitStderr(`[mock-pi] Completed prompt (${this.contextTokens} ctx tokens)`);
     }, 2_050);
   }
