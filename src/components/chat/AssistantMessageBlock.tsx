@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { usePiStore, type ChatMessage } from "../../store/usePiStore";
+import { usePiStore, type ChatMessage, type ToolCallRecord } from "../../store/usePiStore";
 import { useTheme } from "../../styles/theme";
 import { formatTimestamp } from "../../utils/pathFormat";
 import { ToolCard } from "../tools/ToolCard";
@@ -126,11 +126,14 @@ function ThinkingBlock({ thinking, isStreaming }: ThinkingBlockProps) {
 
 interface AssistantMessageBlockProps {
   message: ChatMessage;
+  toolCallsMap?: Record<string, ToolCallRecord>;
 }
 
-export function AssistantMessageBlock({ message }: AssistantMessageBlockProps) {
+export function AssistantMessageBlock({ message, toolCallsMap }: AssistantMessageBlockProps) {
   const { isVogue, isSynthwave } = useTheme();
-  const toolCalls = usePiStore((s) => s.toolCalls);
+  const storeToolCalls = usePiStore((s) => s.toolCalls);
+  const toolCalls = toolCallsMap ?? storeToolCalls;
+  const toolOrderKeys = toolCallsMap ? Object.keys(toolCalls) : null;
 
   const isAborted = message.stopReason === "aborted";
   const isError = message.stopReason === "error";
@@ -225,7 +228,16 @@ export function AssistantMessageBlock({ message }: AssistantMessageBlockProps) {
                 outputText: "",
                 isError: false,
               };
-              return <ToolCard key={`tool-${block.toolCallId}`} tool={record} />;
+              const explicitNum = toolOrderKeys
+                ? Math.max(1, toolOrderKeys.indexOf(block.toolCallId) + 1)
+                : undefined;
+              return (
+                <ToolCard
+                  key={`tool-${block.toolCallId}`}
+                  tool={record}
+                  toolNumber={explicitNum}
+                />
+              );
             }
 
             return null;
@@ -342,7 +354,16 @@ export function AssistantMessageBlock({ message }: AssistantMessageBlockProps) {
                 outputText: "",
                 isError: false,
               };
-              return <ToolCard key={`tool-${block.toolCallId}`} tool={record} />;
+              const explicitNum = toolOrderKeys
+                ? Math.max(1, toolOrderKeys.indexOf(block.toolCallId) + 1)
+                : undefined;
+              return (
+                <ToolCard
+                  key={`tool-${block.toolCallId}`}
+                  tool={record}
+                  toolNumber={explicitNum}
+                />
+              );
             }
 
             return null;
@@ -449,7 +470,16 @@ export function AssistantMessageBlock({ message }: AssistantMessageBlockProps) {
               outputText: "",
               isError: false,
             };
-            return <ToolCard key={`tool-${block.toolCallId}`} tool={record} />;
+            const explicitNum = toolOrderKeys
+              ? Math.max(1, toolOrderKeys.indexOf(block.toolCallId) + 1)
+              : undefined;
+            return (
+              <ToolCard
+                key={`tool-${block.toolCallId}`}
+                tool={record}
+                toolNumber={explicitNum}
+              />
+            );
           }
 
           return null;

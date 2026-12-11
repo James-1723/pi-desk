@@ -1,3 +1,8 @@
+import {
+  buildMockSessionFilePath,
+  getMockSessionRecord,
+  upsertMockSessionFromTransport,
+} from "../sessions/mockSessions";
 import type {
   AgentMessage,
   AssistantMessage,
@@ -336,6 +341,8 @@ function buildInitialTree(now: number): { tree: SessionTreeNode[]; leafId: strin
   return { tree: [root], leafId: "entry_branch_b3" };
 }
 
+const INITIAL_MOCK_CREATED_AT = Date.now() - 240_000;
+
 export class MockTransport implements PiTransport {
   readonly kind = "mock" as const;
 
@@ -343,8 +350,15 @@ export class MockTransport implements PiTransport {
   private stderrListeners = new Set<(line: string) => void>();
   private timers = new Set<ReturnType<typeof setTimeout>>();
 
+  private cwd = "/Users/bauhaus/workspace/pi-desk";
+  private createdAtMs = INITIAL_MOCK_CREATED_AT;
   private sessionId = "sess-bauhaus-1923";
-  private sessionName = "luther-rpc-audit";
+  private sessionName: string | null = "luther-rpc-audit";
+  private sessionFile = buildMockSessionFilePath(
+    "/Users/bauhaus/workspace/pi-desk",
+    "sess-bauhaus-1923",
+    INITIAL_MOCK_CREATED_AT
+  );
   private currentModel: PiModel = MOCK_MODELS[0];
   private thinkingLevel: ThinkingLevel = "medium";
   private isStreaming = false;
@@ -361,10 +375,31 @@ export class MockTransport implements PiTransport {
 
   constructor() {
     const now = Date.now();
+    this.createdAtMs = INITIAL_MOCK_CREATED_AT;
     this.messages = buildInitialMessages(now);
     const initialTree = buildInitialTree(now);
     this.tree = initialTree.tree;
     this.leafId = initialTree.leafId;
+    this.sessionFile = buildMockSessionFilePath(this.cwd, this.sessionId, this.createdAtMs);
+  }
+
+  private syncMockRegistry(): void {
+    upsertMockSessionFromTransport({
+      sessionId: this.sessionId,
+      sessionName: this.sessionName,
+      sessionFile: this.sessionFile,
+      cwd: this.cwd,
+      createdAtMs: this.createdAtMs,
+      messages: this.messages,
+      tree: this.tree,
+      leafId: this.leafId,
+      model: this.currentModel,
+      inputTokens: this.totalInputTokens,
+      outputTokens: this.totalOutputTokens,
+      cacheReadTokens: this.totalCacheRead,
+      contextTokens: this.contextTokens,
+      totalCost: this.totalCost,
+    });
   }
 
   private emit(record: PiRpcWireRecord): void {
@@ -399,10 +434,13 @@ export class MockTransport implements PiTransport {
     const pct = Math.min(100, Math.round((this.contextTokens / ctxWindow) * 1000) / 10);
     return {
       sessionId: this.sessionId,
-      sessionFile: `/Users/bauhaus/.pi/sessions/${this.sessionId}.jsonl`,
+      sessionFile: this.sessionFile,
       userMessages: this.messages.filter((m) => m.role === "user").length,
       assistantMessages: this.messages.filter((m) => m.role === "assistant").length,
-      toolCalls: 5,
+      toolCalls: this.messages.reduce((acc, m) => {
+        if (m.role !== "assistant" || !Array.isArray(m.content)) return acc;
+        return acc + m.content.filter((b) => b.type === "toolCall").length;
+      }, 0),
       toolResults: this.messages.filter((m) => m.role === "toolResult").length,
       totalMessages: this.messages.length,
       tokens: {
@@ -423,6 +461,9 @@ export class MockTransport implements PiTransport {
 
   async connect(cwd: string, options?: TransportConnectOptions): Promise<void> {
     this.clearTimers();
+    this.cwd = cwd;
+    this.sessionFile = buildMockSessionFilePath(cwd, this.sessionId, this.createdAtMs);
+    this.syncMockRegistry();
     this.emitStderr(`[mock-pi] RPC mode active (simulated) — cwd=${cwd}`);
     this.emitStderr(`[mock-pi] Loaded 4 models from local mock registry`);
     if (options?.selectedSkills !== undefined && options?.selectedSkills !== null) {
@@ -593,6 +634,7 @@ export class MockTransport implements PiTransport {
       this.emit({ type: "agent_end", messages: [finalMsg], willRetry: false });
       this.emit({ type: "agent_settled", aborted: false });
       this.emitStderr("[mock-pi] Turn settled — exit_code=0");
+      this.syncMockRegistry();
     }, 2_350);
   }
 
@@ -793,6 +835,7 @@ export class MockTransport implements PiTransport {
       this.emit({ type: "agent_end", messages: [finalMsg], willRetry: false });
       this.emit({ type: "agent_settled", aborted: false });
       this.emitStderr(`[mock-pi] Completed prompt (${this.contextTokens} ctx tokens)`);
+      this.syncMockRegistry();
     }, 2_050);
   }
 
@@ -816,9 +859,9 @@ export class MockTransport implements PiTransport {
             isCompacting: false,
             steeringMode: "one-at-a-time",
             followUpMode: "one-at-a-time",
-            sessionFile: `/Users/bauhaus/.pi/sessions/${this.sessionId}.jsonl`,
+            sessionFile: this.sessionFile,
             sessionId: this.sessionId,
-            sessionName: this.sessionName,
+            sessionName: this.sessionName ?? undefined,
             autoCompactionEnabled: true,
             messageCount: this.messages.length,
             pendingMessageCount: 0,
@@ -941,8 +984,10 @@ export class MockTransport implements PiTransport {
       case "new_session": {
         this.clearTimers();
         this.isStreaming = false;
+        this.createdAtMs = Date.now();
         this.sessionId = `sess-${Math.random().toString(36).slice(2, 10)}`;
         this.sessionName = "untitled-session";
+        this.sessionFile = buildMockSessionFilePath(this.cwd, this.sessionId, this.createdAtMs);
         this.messages = [];
         this.tree = [];
         this.leafId = null;
@@ -951,6 +996,7 @@ export class MockTransport implements PiTransport {
         this.totalCacheRead = 0;
         this.contextTokens = 0;
         this.totalCost = 0;
+        this.syncMockRegistry();
         this.emit({
           id,
           type: "response",
@@ -959,6 +1005,51 @@ export class MockTransport implements PiTransport {
           data: { cancelled: false },
         });
         this.emitStderr(`[mock-pi] Started new session ${this.sessionId}`);
+        return;
+      }
+
+      case "switch_session": {
+        const rec = getMockSessionRecord(cmd.sessionPath);
+        if (!rec) {
+          this.emit({
+            id,
+            type: "response",
+            command: "switch_session",
+            success: false,
+            error: `Session file not found: ${cmd.sessionPath}`,
+          });
+          return;
+        }
+        this.clearTimers();
+        this.hasPlayedIntroStream = true;
+        this.isStreaming = false;
+        this.sessionId = rec.summary.id;
+        this.sessionName = rec.summary.name;
+        this.sessionFile = rec.summary.filePath;
+        this.messages = structuredClone(rec.messages);
+        this.tree = structuredClone(rec.tree);
+        this.leafId = rec.leafId;
+        this.totalInputTokens = rec.inputTokens;
+        this.totalOutputTokens = rec.outputTokens;
+        this.totalCacheRead = rec.cacheReadTokens;
+        this.contextTokens = rec.contextTokens;
+        this.totalCost = rec.totalCost;
+        const matchedModel = MOCK_MODELS.find(
+          (m) =>
+            (rec.modelProvider ? m.provider === rec.modelProvider : true) &&
+            m.id === rec.modelId
+        );
+        if (matchedModel) {
+          this.currentModel = matchedModel;
+        }
+        this.emit({
+          id,
+          type: "response",
+          command: "switch_session",
+          success: true,
+          data: { cancelled: false },
+        });
+        this.emitStderr(`[mock-pi] Switched session to ${this.sessionId}`);
         return;
       }
 

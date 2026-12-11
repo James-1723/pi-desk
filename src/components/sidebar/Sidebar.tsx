@@ -1,6 +1,9 @@
+import { useState } from "react";
 import { usePiStore } from "../../store/usePiStore";
+import { useSessionHistoryStore } from "../../store/useSessionHistoryStore";
 import { useTheme } from "../../styles/theme";
 import { formatCompactNumber } from "../../utils/pathFormat";
+import { SessionHistorySection } from "../sessions/SessionHistorySection";
 import { BranchTreeSvg } from "./BranchTreeSvg";
 
 interface SidebarProps {
@@ -19,7 +22,30 @@ export function Sidebar({ embedded = false }: SidebarProps = {}) {
   const isStreaming = usePiStore((s) => s.isStreaming);
   const newSession = usePiStore((s) => s.newSession);
 
+  const previewSession = useSessionHistoryStore((s) => s.previewSession);
+  const previewLeafId = useSessionHistoryStore((s) => s.previewLeafId);
+  const selectPreviewLeaf = useSessionHistoryStore((s) => s.selectPreviewLeaf);
+  const clearPreview = useSessionHistoryStore((s) => s.clearPreview);
+
+  const [historyOpen, setHistoryOpen] = useState(true);
+  const [branchTreeOpen, setBranchTreeOpen] = useState(true);
+
   if (!embedded && !sidebarOpen) return null;
+
+  const isPreviewingTree = Boolean(previewSession);
+  const activeTree = previewSession ? previewSession.tree : sessionTree;
+  const activeLeafId = previewSession ? (previewLeafId ?? previewSession.leafId) : leafId;
+  const previewTitle =
+    previewSession?.summary.name ||
+    previewSession?.summary.firstUserMessage ||
+    previewSession?.summary.id ||
+    "";
+
+  const branchSectionClass = !branchTreeOpen
+    ? "shrink-0 flex flex-col overflow-hidden"
+    : historyOpen
+      ? "flex-1 min-h-0 basis-1/2 flex flex-col overflow-hidden"
+      : "flex-1 min-h-0 flex flex-col overflow-hidden";
 
   const contextTokens = stats?.contextUsage?.tokens ?? 0;
   const contextWindow = stats?.contextUsage?.contextWindow ?? currentModel?.contextWindow ?? 200_000;
@@ -51,7 +77,7 @@ export function Sidebar({ embedded = false }: SidebarProps = {}) {
         }
       >
         {/* Session Masthead + New Session */}
-        <div className="px-5 pt-5 pb-4 border-b border-rule flex flex-col gap-3">
+        <div className="shrink-0 px-5 pt-4 pb-3.5 border-b border-rule flex flex-col gap-2.5">
           <div className="flex items-center justify-between gap-2">
             <span className="theme-heading text-[11px] text-ink-muted">SESSION</span>
             {stats && (
@@ -61,7 +87,7 @@ export function Sidebar({ embedded = false }: SidebarProps = {}) {
             )}
           </div>
 
-          <div className="flex flex-col gap-1">
+          <div className="flex flex-col gap-0.5">
             <h2
               className="theme-heading text-[15px] leading-snug text-ink truncate m-0"
               title={sessionName ?? sessionId ?? ""}
@@ -90,12 +116,12 @@ export function Sidebar({ embedded = false }: SidebarProps = {}) {
         </div>
 
         {/* Orbitron Large Token & Context Telemetry */}
-        <div className="px-5 py-4 border-b border-rule flex flex-col gap-3 bg-surface">
+        <div className="shrink-0 px-5 py-3.5 border-b border-rule flex flex-col gap-2.5 bg-surface">
           <div className="flex items-baseline justify-between gap-2">
             <div>
               <div className="theme-label text-ink-muted mb-1">TOKENS</div>
               <div
-                className="theme-display-heavy text-[28px] leading-none text-ink theme-glow-text"
+                className="theme-display-heavy text-[26px] leading-none text-ink theme-glow-text"
                 title={`${totalTokens.toLocaleString()} total tokens`}
               >
                 {formatCompactNumber(totalTokens)}
@@ -138,25 +164,85 @@ export function Sidebar({ embedded = false }: SidebarProps = {}) {
           </div>
         </div>
 
-        {/* Branch Tree Header */}
-        <div className="px-5 pt-4 pb-3 border-b border-rule flex flex-col gap-1.5">
-          <div className="flex items-center justify-between">
-            <span className="theme-heading text-[11px] text-ink">BRANCH TREE</span>
-            <span className="theme-label text-ink-muted">READ-ONLY</span>
-          </div>
-          <p className="text-caption text-ink-muted leading-relaxed m-0">
-            Read via <span className="font-mono text-ink-soft">get_tree</span>; in-place{" "}
-            <span className="font-mono text-ink-soft">navigateTree</span> is not exposed in RPC mode.
-          </p>
-        </div>
+        {/* Middle Stacked Sections: Session History + Branch Tree */}
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+          <SessionHistorySection
+            collapsed={!historyOpen}
+            onToggleCollapse={() => setHistoryOpen((o) => !o)}
+            expandFill={!branchTreeOpen}
+          />
 
-        {/* Scrollable SVG Tree */}
-        <div className="flex-1 overflow-y-auto overflow-x-hidden px-3 py-3 bg-surface-raised">
-          <BranchTreeSvg tree={sessionTree} leafId={leafId} />
+          <section aria-label="Branch tree" className={branchSectionClass}>
+            {/* Branch Tree Header */}
+            <div className="shrink-0 px-5 pt-3 pb-2.5 border-b border-rule flex flex-col gap-1">
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setBranchTreeOpen((o) => !o)}
+                  aria-expanded={branchTreeOpen}
+                  className="flex items-center gap-1.5 min-w-0 text-left group theme-interactive"
+                >
+                  <span aria-hidden="true" className="font-mono text-[10px] text-ink-muted w-2.5 shrink-0">
+                    {branchTreeOpen ? "▾" : "▸"}
+                  </span>
+                  <span className="theme-heading text-[11px] text-ink group-hover:text-status-success">
+                    BRANCH TREE
+                  </span>
+                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {isPreviewingTree ? (
+                    <>
+                      <span className="font-mono text-label text-accent">PREVIEW</span>
+                      <button
+                        type="button"
+                        onClick={clearPreview}
+                        title="Return to live session branch tree"
+                        className="px-1.5 py-0.5 rounded-control border border-rule bg-surface font-mono text-label text-ink hover:border-status-success hover:text-status-success theme-interactive"
+                      >
+                        LIVE
+                      </button>
+                    </>
+                  ) : (
+                    <span className="theme-label text-ink-muted">READ-ONLY</span>
+                  )}
+                </div>
+              </div>
+              {branchTreeOpen && (
+                <p className="text-caption text-ink-muted leading-snug m-0 truncate" title={previewTitle}>
+                  {isPreviewingTree ? (
+                    <>
+                      Inspecting <span className="font-mono text-ink-soft">{previewTitle}</span> — click node
+                    </>
+                  ) : (
+                    <>
+                      Read via <span className="font-mono text-ink-soft">get_tree</span>; in-place{" "}
+                      <span className="font-mono text-ink-soft">navigateTree</span> not in RPC.
+                    </>
+                  )}
+                </p>
+              )}
+            </div>
+
+            {/* Scrollable SVG Tree */}
+            {branchTreeOpen && (
+              <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3 py-2.5 bg-surface-raised">
+                <BranchTreeSvg
+                  tree={activeTree}
+                  leafId={activeLeafId}
+                  interactive={isPreviewingTree}
+                  onSelectNode={isPreviewingTree ? selectPreviewLeaf : undefined}
+                  emptyTitle={isPreviewingTree ? "EMPTY SESSION" : undefined}
+                  emptyMessage={
+                    isPreviewingTree ? "This historical session has no tree entries." : undefined
+                  }
+                />
+              </div>
+            )}
+          </section>
         </div>
 
         {/* Outrun Legend */}
-        <div className="px-5 py-3 border-t border-rule bg-surface flex items-center gap-4 theme-label text-ink-muted">
+        <div className="shrink-0 px-5 py-2.5 border-t border-rule bg-surface flex items-center gap-4 theme-label text-ink-muted">
           <div className="flex items-center gap-1.5">
             <span
               className="inline-block w-2 h-2 rounded-full bg-status-success"
@@ -190,7 +276,7 @@ export function Sidebar({ embedded = false }: SidebarProps = {}) {
         }
       >
         {/* Session Masthead + New Session */}
-        <div className="px-6 pt-6 pb-5 border-b border-rule flex flex-col gap-3">
+        <div className="shrink-0 px-6 pt-5 pb-4 border-b border-rule flex flex-col gap-2.5">
           <div className="flex items-center justify-between gap-2">
             <span className="theme-label text-ink-muted">SESSION</span>
             {stats && (
@@ -198,9 +284,9 @@ export function Sidebar({ embedded = false }: SidebarProps = {}) {
             )}
           </div>
 
-          <div className="flex flex-col gap-1">
+          <div className="flex flex-col gap-0.5">
             <h2
-              className="font-display text-[22px] leading-snug text-ink truncate m-0"
+              className="font-display text-[21px] leading-snug text-ink truncate m-0"
               title={sessionName ?? sessionId ?? ""}
             >
               {sessionName || sessionId || "Untitled session"}
@@ -215,7 +301,7 @@ export function Sidebar({ embedded = false }: SidebarProps = {}) {
             disabled={isStreaming}
             onClick={() => void newSession()}
             title="Start new session (⌘N) — RPC command: new_session"
-            className={`mt-1 w-full py-2 px-3 border border-rule-strong theme-label theme-interactive flex items-center justify-between ${
+            className={`mt-0.5 w-full py-2 px-3 border border-rule-strong theme-label theme-interactive flex items-center justify-between ${
               isStreaming
                 ? "bg-surface-subtle text-ink-muted cursor-not-allowed"
                 : "bg-surface text-ink hover:bg-ink hover:text-accent-ink hover:border-ink"
@@ -227,12 +313,12 @@ export function Sidebar({ embedded = false }: SidebarProps = {}) {
         </div>
 
         {/* Editorial Token & Context Window Display */}
-        <div className="px-6 py-4 border-b border-rule flex flex-col gap-3">
+        <div className="shrink-0 px-6 py-3.5 border-b border-rule flex flex-col gap-2.5">
           <div className="flex items-baseline justify-between gap-2">
             <div>
               <div className="theme-label text-ink-muted mb-1">TOKENS</div>
               <div
-                className="font-display text-[32px] leading-none tracking-[-0.02em] text-ink"
+                className="font-display text-[30px] leading-none tracking-[-0.02em] text-ink"
                 title={`${totalTokens.toLocaleString()} total tokens`}
               >
                 {formatCompactNumber(totalTokens)}
@@ -240,7 +326,7 @@ export function Sidebar({ embedded = false }: SidebarProps = {}) {
             </div>
             <div className="text-right">
               <div className="theme-label text-ink-muted mb-1">CONTEXT</div>
-              <div className="font-display text-[22px] leading-none text-ink">
+              <div className="font-display text-[21px] leading-none text-ink">
                 {contextPercent.toFixed(0)}%
               </div>
             </div>
@@ -269,25 +355,83 @@ export function Sidebar({ embedded = false }: SidebarProps = {}) {
           </div>
         </div>
 
-        {/* Branch Tree Section Header */}
-        <div className="px-6 pt-4 pb-3 border-b border-rule flex flex-col gap-1.5">
-          <div className="flex items-center justify-between">
-            <span className="theme-label text-ink">BRANCH TREE</span>
-            <span className="theme-label text-ink-muted">READ-ONLY</span>
-          </div>
-          <p className="text-caption text-ink-muted leading-relaxed m-0">
-            Read via <span className="font-mono text-ink-soft">get_tree</span>; in-place{" "}
-            <span className="font-mono text-ink-soft">navigateTree</span> is not exposed in RPC mode.
-          </p>
-        </div>
+        {/* Middle Stacked Sections: Session History + Branch Tree */}
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+          <SessionHistorySection
+            collapsed={!historyOpen}
+            onToggleCollapse={() => setHistoryOpen((o) => !o)}
+            expandFill={!branchTreeOpen}
+          />
 
-        {/* Scrollable Hairline SVG Tree */}
-        <div className="flex-1 overflow-y-auto overflow-x-hidden px-4 py-3 bg-surface">
-          <BranchTreeSvg tree={sessionTree} leafId={leafId} />
+          <section aria-label="Branch tree" className={branchSectionClass}>
+            {/* Branch Tree Section Header */}
+            <div className="shrink-0 px-6 pt-3 pb-2.5 border-b border-rule flex flex-col gap-1">
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setBranchTreeOpen((o) => !o)}
+                  aria-expanded={branchTreeOpen}
+                  className="flex items-center gap-1.5 min-w-0 text-left group theme-interactive"
+                >
+                  <span aria-hidden="true" className="font-mono text-[10px] text-ink-muted w-2.5 shrink-0">
+                    {branchTreeOpen ? "▾" : "▸"}
+                  </span>
+                  <span className="theme-label text-ink group-hover:text-accent">BRANCH TREE</span>
+                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {isPreviewingTree ? (
+                    <>
+                      <span className="theme-label text-accent">PREVIEW</span>
+                      <button
+                        type="button"
+                        onClick={clearPreview}
+                        title="Return to live session branch tree"
+                        className="px-1.5 py-0.5 border border-rule font-mono text-label text-ink hover:border-ink theme-interactive"
+                      >
+                        LIVE
+                      </button>
+                    </>
+                  ) : (
+                    <span className="theme-label text-ink-muted">READ-ONLY</span>
+                  )}
+                </div>
+              </div>
+              {branchTreeOpen && (
+                <p className="text-caption text-ink-muted leading-snug m-0 truncate" title={previewTitle}>
+                  {isPreviewingTree ? (
+                    <>
+                      Inspecting <span className="font-mono text-ink-soft">{previewTitle}</span> — click node
+                    </>
+                  ) : (
+                    <>
+                      Read via <span className="font-mono text-ink-soft">get_tree</span>; in-place{" "}
+                      <span className="font-mono text-ink-soft">navigateTree</span> not in RPC.
+                    </>
+                  )}
+                </p>
+              )}
+            </div>
+
+            {/* Scrollable Hairline SVG Tree */}
+            {branchTreeOpen && (
+              <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-4 py-2.5 bg-surface">
+                <BranchTreeSvg
+                  tree={activeTree}
+                  leafId={activeLeafId}
+                  interactive={isPreviewingTree}
+                  onSelectNode={isPreviewingTree ? selectPreviewLeaf : undefined}
+                  emptyTitle={isPreviewingTree ? "EMPTY SESSION" : undefined}
+                  emptyMessage={
+                    isPreviewingTree ? "This historical session has no tree entries." : undefined
+                  }
+                />
+              </div>
+            )}
+          </section>
         </div>
 
         {/* Minimal Editorial Legend */}
-        <div className="px-6 py-3 border-t border-rule bg-surface flex items-center gap-5 theme-label text-ink-muted">
+        <div className="shrink-0 px-6 py-2.5 border-t border-rule bg-surface flex items-center gap-5 theme-label text-ink-muted">
           <div className="flex items-center gap-2">
             <span className="inline-block w-2 h-2 rounded-full bg-accent" aria-hidden="true" />
             <span>CURRENT</span>
@@ -317,7 +461,7 @@ export function Sidebar({ embedded = false }: SidebarProps = {}) {
       }
     >
       {/* Top solid primary block with NEW SESSION button */}
-      <div className="bg-status-error border-b-2 border-rule-strong p-4 flex flex-col gap-3">
+      <div className="shrink-0 bg-status-error border-b-2 border-rule-strong p-3.5 flex flex-col gap-2.5">
         <div className="flex items-center justify-between">
           <span className="theme-label text-status-error-ink">SESSION CONTROL</span>
           <svg width="16" height="14" viewBox="0 0 16 14" aria-hidden="true">
@@ -334,7 +478,7 @@ export function Sidebar({ embedded = false }: SidebarProps = {}) {
           disabled={isStreaming}
           onClick={() => void newSession()}
           title="Start new session (⌘N) — RPC command: new_session"
-          className={`w-full py-2.5 px-3 border-2 border-rule-strong theme-label text-caption theme-interactive flex items-center justify-between ${
+          className={`w-full py-2 px-3 border-2 border-rule-strong theme-label text-caption theme-interactive flex items-center justify-between ${
             isStreaming
               ? "bg-surface-subtle text-ink-muted cursor-not-allowed"
               : "bg-surface-elevated text-ink hover:bg-ink hover:text-accent-ink"
@@ -346,7 +490,7 @@ export function Sidebar({ embedded = false }: SidebarProps = {}) {
       </div>
 
       {/* Session Metadata Strip */}
-      <div className="px-3 py-2.5 border-b-2 border-rule-strong bg-surface flex flex-col gap-1">
+      <div className="shrink-0 px-3 py-2 border-b-2 border-rule-strong bg-surface flex flex-col gap-0.5">
         <div className="flex items-center justify-between gap-2">
           <span className="theme-label text-ink-soft">ACTIVE SESSION</span>
           {stats && (
@@ -361,28 +505,80 @@ export function Sidebar({ embedded = false }: SidebarProps = {}) {
         )}
       </div>
 
-      {/* Branch Tree Section Header + RPC Read-only Notice */}
-      <div className="px-3 py-2 border-b border-rule bg-status-running text-status-running-ink flex flex-col gap-1">
-        <div className="flex items-center justify-between">
-          <span className="theme-label">BRANCH TREE (GET_TREE)</span>
-          <span className="theme-label px-1 border border-rule bg-surface-elevated text-ink">
-            READ-ONLY
-          </span>
-        </div>
-        <p className="text-caption leading-snug font-medium">
-          Branch switching disabled: Pi RPC exposes <span className="font-mono">get_tree</span> &{" "}
-          <span className="font-mono">fork</span>, but not in-place{" "}
-          <span className="font-mono">navigateTree</span>.
-        </p>
-      </div>
+      {/* Middle Stacked Sections: Session History + Branch Tree */}
+      <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+        <SessionHistorySection
+          collapsed={!historyOpen}
+          onToggleCollapse={() => setHistoryOpen((o) => !o)}
+          expandFill={!branchTreeOpen}
+        />
 
-      {/* Scrollable SVG Tree */}
-      <div className="flex-1 overflow-y-auto overflow-x-hidden p-2 bg-surface-subtle">
-        <BranchTreeSvg tree={sessionTree} leafId={leafId} />
+        <section aria-label="Branch tree" className={branchSectionClass}>
+          {/* Branch Tree Section Header + RPC Read-only Notice */}
+          <div className="shrink-0 px-3 py-2 border-b border-rule bg-status-running text-status-running-ink flex flex-col gap-1">
+            <div className="flex items-center justify-between gap-1.5">
+              <button
+                type="button"
+                onClick={() => setBranchTreeOpen((o) => !o)}
+                aria-expanded={branchTreeOpen}
+                className="flex items-center gap-1 min-w-0 text-left"
+              >
+                <span aria-hidden="true" className="font-mono text-[10px] w-2.5 shrink-0">
+                  {branchTreeOpen ? "▾" : "▸"}
+                </span>
+                <span className="theme-label truncate">BRANCH TREE</span>
+              </button>
+              <div className="flex items-center gap-1 shrink-0">
+                {isPreviewingTree ? (
+                  <>
+                    <span className="theme-label px-1 border border-rule bg-accent text-accent-ink">
+                      PREVIEW
+                    </span>
+                    <button
+                      type="button"
+                      onClick={clearPreview}
+                      title="Return to live session branch tree"
+                      className="theme-label px-1 border border-rule bg-surface-elevated text-ink hover:bg-ink hover:text-accent-ink theme-interactive"
+                    >
+                      LIVE
+                    </button>
+                  </>
+                ) : (
+                  <span className="theme-label px-1 border border-rule bg-surface-elevated text-ink">
+                    READ-ONLY
+                  </span>
+                )}
+              </div>
+            </div>
+            {branchTreeOpen && (
+              <p className="text-caption leading-snug font-medium truncate m-0" title={previewTitle}>
+                {isPreviewingTree
+                  ? `Previewing ${previewTitle} — click node to inspect`
+                  : "get_tree & fork only; navigateTree not in RPC."}
+              </p>
+            )}
+          </div>
+
+          {/* Scrollable SVG Tree */}
+          {branchTreeOpen && (
+            <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-2 bg-surface-subtle">
+              <BranchTreeSvg
+                tree={activeTree}
+                leafId={activeLeafId}
+                interactive={isPreviewingTree}
+                onSelectNode={isPreviewingTree ? selectPreviewLeaf : undefined}
+                emptyTitle={isPreviewingTree ? "EMPTY SESSION" : undefined}
+                emptyMessage={
+                  isPreviewingTree ? "This historical session has no tree entries." : undefined
+                }
+              />
+            </div>
+          )}
+        </section>
       </div>
 
       {/* Geometric Bauhaus Footer Legend */}
-      <div className="px-3 py-2 border-t-2 border-rule-strong bg-surface flex items-center justify-between theme-label">
+      <div className="shrink-0 px-3 py-2 border-t-2 border-rule-strong bg-surface flex items-center justify-between theme-label">
         <div className="flex items-center gap-1.5">
           <span className="inline-block w-2.5 h-2.5 rounded-full bg-accent border border-rule" />
           <span>ACTIVE</span>

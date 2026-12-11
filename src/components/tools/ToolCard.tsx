@@ -5,9 +5,10 @@ import { DiffViewer } from "./DiffViewer";
 
 interface ToolCardProps {
   tool: ToolCallRecord;
+  toolNumber?: number;
 }
 
-export function ToolCard({ tool }: ToolCardProps) {
+export function ToolCard({ tool, toolNumber: explicitToolNumber }: ToolCardProps) {
   const { isVogue, isSynthwave } = useTheme();
   // Per spec: `read` content collapsed by default; errors/edit/write/bash can expand clearly
   const isRead = tool.toolName === "read";
@@ -16,8 +17,9 @@ export function ToolCard({ tool }: ToolCardProps) {
 
   const [expanded, setExpanded] = useState<boolean>(() => !isRead);
 
-  // Deterministic 1-based editorial numbering (N° 01, N° 02, ...) without altering ToolCardProps
-  const toolNumber = usePiStore((s) => {
+  // Deterministic 1-based editorial numbering (N° 01, N° 02, ...) without breaking existing ToolCardProps
+  const storeToolNumber = usePiStore((s) => {
+    if (explicitToolNumber !== undefined) return explicitToolNumber;
     let seq = 0;
     const seen = new Set<string>();
     for (const msg of s.messages) {
@@ -32,6 +34,8 @@ export function ToolCard({ tool }: ToolCardProps) {
     const idx = Object.keys(s.toolCalls).indexOf(tool.toolCallId);
     return idx >= 0 ? idx + 1 : 1;
   });
+
+  const toolNumber = explicitToolNumber ?? storeToolNumber;
 
   const paddedNumber = String(toolNumber).padStart(2, "0");
   const formattedNumber = `N° ${paddedNumber}`;

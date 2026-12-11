@@ -1,4 +1,5 @@
 import { useExplorerStore } from "../../store/useExplorerStore";
+import { useSessionHistoryStore } from "../../store/useSessionHistoryStore";
 import { useTheme } from "../../styles/theme";
 
 export function WorkspaceTabBar() {
@@ -9,6 +10,10 @@ export function WorkspaceTabBar() {
   const setActiveCenterTab = useExplorerStore((s) => s.setActiveCenterTab);
   const closeTab = useExplorerStore((s) => s.closeTab);
   const closeAllTabs = useExplorerStore((s) => s.closeAllTabs);
+
+  const isReviewingHistory = useSessionHistoryStore((s) =>
+    Boolean(s.previewPath || s.previewSession || s.previewLoading || s.previewError)
+  );
 
   if (openTabs.length === 0) return null;
 
@@ -54,6 +59,9 @@ export function WorkspaceTabBar() {
           )}`}
         >
           <span>CHAT</span>
+          {isReviewingHistory && (
+            <span className="font-mono text-[10px] opacity-80">HISTORY</span>
+          )}
         </button>
 
         {/* Read-only File Preview Tabs */}

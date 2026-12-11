@@ -596,3 +596,49 @@ export interface SkillsListPayload {
   resolvedDir: string;
   skills: SkillInfo[];
 }
+
+// ============================================================================
+// Historical Session Discovery & Inspection Payloads (Tauri Host Bridge)
+// ============================================================================
+
+export type SessionScope = "cwd" | "all";
+
+export interface SessionSummary {
+  id: string;
+  filePath: string;
+  fileName: string;
+  cwd: string;
+  name: string | null;
+  firstUserMessage: string | null;
+  lastMessagePreview: string | null;
+  searchText: string;
+  createdAt: string;
+  updatedAt: number;
+  messageCount: number;
+  userMessageCount: number;
+  assistantMessageCount: number;
+  toolCallCount: number;
+  entryCount: number;
+  branchCount: number;
+  model: string | null;
+  provider: string | null;
+  totalTokens: number;
+  totalCost: number;
+  sizeBytes: number;
+  version: number;
+}
+
+export interface SessionListPayload {
+  sessionsDir: string;
+  scope: SessionScope;
+  sessions: SessionSummary[];
+}
+
+export interface SessionDetailPayload {
+  summary: SessionSummary;
+  parentSession: string | null;
+  entries: SessionEntry[];
+  tree: SessionTreeNode[];
+  leafId: string | null;
+  skippedLines: number;
+}

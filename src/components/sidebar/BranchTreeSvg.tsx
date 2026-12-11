@@ -4,6 +4,10 @@ import { useTheme } from "../../styles/theme";
 interface BranchTreeSvgProps {
   tree: SessionTreeNode[];
   leafId: string | null;
+  interactive?: boolean;
+  onSelectNode?: (entryId: string) => void;
+  emptyTitle?: string;
+  emptyMessage?: string;
 }
 
 interface PositionedNode {
@@ -111,18 +115,35 @@ function layoutTree(roots: SessionTreeNode[], leafId: string | null): Positioned
   return result;
 }
 
-export function BranchTreeSvg({ tree, leafId }: BranchTreeSvgProps) {
+export function BranchTreeSvg({
+  tree,
+  leafId,
+  interactive = false,
+  onSelectNode,
+  emptyTitle,
+  emptyMessage,
+}: BranchTreeSvgProps) {
   const { isVogue, isSynthwave } = useTheme();
   const nodes = layoutTree(tree, leafId);
+  const canSelect = Boolean(interactive && onSelectNode);
+  const nodeTitle = canSelect
+    ? "Inspect conversation up to this branch node (read-only)"
+    : "In-place branch navigation (navigateTree) is not exposed in Pi RPC mode; get_tree is read-only. Use fork or switch_session instead.";
 
   if (nodes.length === 0) {
     if (isSynthwave) {
       return (
         <div className="p-4 rounded-control border border-rule bg-surface">
-          <div className="theme-heading text-[11px] text-ink-muted mb-1.5">EMPTY TREE</div>
+          <div className="theme-heading text-[11px] text-ink-muted mb-1.5">
+            {emptyTitle ?? "EMPTY TREE"}
+          </div>
           <p className="text-caption text-ink-soft leading-relaxed m-0">
-            Send a prompt to begin the session tree. Entries are read via{" "}
-            <span className="font-mono text-ink">get_tree</span>.
+            {emptyMessage ?? (
+              <>
+                Send a prompt to begin the session tree. Entries are read via{" "}
+                <span className="font-mono text-ink">get_tree</span>.
+              </>
+            )}
           </p>
         </div>
       );
@@ -131,10 +152,16 @@ export function BranchTreeSvg({ tree, leafId }: BranchTreeSvgProps) {
     if (isVogue) {
       return (
         <div className="py-5 border-t border-b border-rule">
-          <div className="theme-label text-ink-muted mb-1.5">EMPTY TREE</div>
+          <div className="theme-label text-ink-muted mb-1.5">
+            {emptyTitle ?? "EMPTY TREE"}
+          </div>
           <p className="text-caption text-ink-soft leading-relaxed m-0">
-            Send a prompt to begin the session tree. Entries are read via{" "}
-            <span className="font-mono text-ink">get_tree</span>.
+            {emptyMessage ?? (
+              <>
+                Send a prompt to begin the session tree. Entries are read via{" "}
+                <span className="font-mono text-ink">get_tree</span>.
+              </>
+            )}
           </p>
         </div>
       );
@@ -142,10 +169,14 @@ export function BranchTreeSvg({ tree, leafId }: BranchTreeSvgProps) {
 
     return (
       <div className="p-4 border border-rule bg-surface-elevated">
-        <div className="theme-label mb-1">EMPTY SESSION TREE</div>
+        <div className="theme-label mb-1">{emptyTitle ?? "EMPTY SESSION TREE"}</div>
         <p className="font-mono text-caption text-ink-soft leading-snug">
-          Send a prompt to create the root entry. Entries are read via RPC{" "}
-          <span className="font-bold text-ink">get_tree</span>.
+          {emptyMessage ?? (
+            <>
+              Send a prompt to create the root entry. Entries are read via RPC{" "}
+              <span className="font-bold text-ink">get_tree</span>.
+            </>
+          )}
         </p>
       </div>
     );
@@ -250,10 +281,16 @@ export function BranchTreeSvg({ tree, leafId }: BranchTreeSvgProps) {
               <button
                 key={`label-${node.id}`}
                 type="button"
-                disabled
-                title="In-place branch navigation (navigateTree) is not exposed in Pi RPC mode; get_tree is read-only. Use fork or switch_session instead."
+                disabled={!canSelect}
+                aria-pressed={canSelect ? node.isLeaf : undefined}
+                onClick={canSelect ? () => onSelectNode?.(node.id) : undefined}
+                title={nodeTitle}
                 style={{ height: `${ROW_H}px` }}
-                className="w-full text-left pl-1.5 pr-1 flex flex-col justify-center gap-0.5 border-b border-rule cursor-not-allowed bg-surface-raised"
+                className={`w-full text-left pl-1.5 pr-1 flex flex-col justify-center gap-0.5 border-b border-rule ${
+                  canSelect
+                    ? "cursor-pointer bg-surface-raised hover:bg-surface-subtle theme-interactive"
+                    : "cursor-not-allowed bg-surface-raised"
+                }`}
               >
                 <div className="flex items-center justify-between gap-1.5">
                   <span
@@ -380,10 +417,16 @@ export function BranchTreeSvg({ tree, leafId }: BranchTreeSvgProps) {
               <button
                 key={`label-${node.id}`}
                 type="button"
-                disabled
-                title="In-place branch navigation (navigateTree) is not exposed in Pi RPC mode; get_tree is read-only. Use fork or switch_session instead."
+                disabled={!canSelect}
+                aria-pressed={canSelect ? node.isLeaf : undefined}
+                onClick={canSelect ? () => onSelectNode?.(node.id) : undefined}
+                title={nodeTitle}
                 style={{ height: `${ROW_H}px` }}
-                className="w-full text-left pl-1.5 pr-1 flex flex-col justify-center gap-0.5 border-b border-rule cursor-not-allowed bg-surface"
+                className={`w-full text-left pl-1.5 pr-1 flex flex-col justify-center gap-0.5 border-b border-rule ${
+                  canSelect
+                    ? "cursor-pointer bg-surface hover:bg-surface-subtle theme-interactive"
+                    : "cursor-not-allowed bg-surface"
+                }`}
               >
                 <div className="flex items-center justify-between gap-1.5">
                   <span
@@ -500,15 +543,19 @@ export function BranchTreeSvg({ tree, leafId }: BranchTreeSvgProps) {
             <button
               key={`label-${node.id}`}
               type="button"
-              disabled
-              title="In-place branch navigation (navigateTree) is not exposed in Pi RPC mode; get_tree is read-only. Use fork or switch_session instead."
+              disabled={!canSelect}
+              aria-pressed={canSelect ? node.isLeaf : undefined}
+              onClick={canSelect ? () => onSelectNode?.(node.id) : undefined}
+              title={nodeTitle}
               style={{ height: `${ROW_H}px` }}
-              className={`w-full text-left px-2 flex flex-col justify-center border-b border-rule cursor-not-allowed ${
+              className={`w-full text-left px-2 flex flex-col justify-center border-b border-rule ${
+                canSelect ? "cursor-pointer theme-interactive" : "cursor-not-allowed"
+              } ${
                 node.isLeaf
                   ? "bg-accent text-accent-ink"
                   : node.isActivePath
-                    ? "bg-accent-soft text-ink font-medium"
-                    : "bg-surface-subtle text-ink-muted"
+                    ? `bg-accent-soft text-ink font-medium${canSelect ? " hover:bg-surface-elevated" : ""}`
+                    : `bg-surface-subtle text-ink-muted${canSelect ? " hover:bg-surface-elevated hover:text-ink" : ""}`
               }`}
             >
               <div className="flex items-center justify-between gap-1">
