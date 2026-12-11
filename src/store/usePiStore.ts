@@ -31,6 +31,7 @@ import {
   type UiContentBlock,
 } from "../utils/sessionNormalize";
 import { useLayoutStore } from "./useLayoutStore";
+import { useTerminalStore } from "./useTerminalStore";
 
 export type { ChatMessage, ToolCallRecord, UiContentBlock };
 
@@ -377,6 +378,12 @@ export const usePiStore = create<PiStoreState>((set, get) => ({
             break;
           case "toggle-terminal":
             layout.toggleBottomPanelTab("terminal");
+            if (
+              useLayoutStore.getState().bottomPanelOpen &&
+              useLayoutStore.getState().bottomPanelTab === "terminal"
+            ) {
+              useTerminalStore.getState().requestFocus();
+            }
             break;
           default:
             break;

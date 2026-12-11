@@ -1,24 +1,9 @@
 import { useLayoutStore, type BottomPanelTab } from "../../store/useLayoutStore";
 import { usePiStore } from "../../store/usePiStore";
+import { useTerminalStore } from "../../store/useTerminalStore";
 import { useTheme } from "../../styles/theme";
 import { StderrLogDrawer } from "../common/StderrLogDrawer";
-
-function TerminalPlaceholder() {
-  const cwd = usePiStore((s) => s.cwd);
-
-  return (
-    <div className="h-full w-full bg-terminal-bg text-terminal-text overflow-y-auto px-5 py-4 font-mono text-caption leading-relaxed flex flex-col gap-2">
-      <div className="text-terminal-muted">
-        $ cwd: <span className="text-terminal-text">{cwd}</span>
-      </div>
-      <div className="text-terminal-muted">
-        Integrated PTY terminal (<span className="text-terminal-text">xterm.js</span> +{" "}
-        <span className="text-terminal-text">portable-pty</span>) will be mounted in this tab in
-        Stage 4. Use <span className="text-terminal-text">Ctrl+`</span> to toggle or focus Terminal.
-      </div>
-    </div>
-  );
-}
+import { TerminalPanel } from "../terminal/TerminalPanel";
 
 export function BottomPanel() {
   const { isVogue, isSynthwave } = useTheme();
@@ -26,9 +11,16 @@ export function BottomPanel() {
   const setBottomPanelTab = useLayoutStore((s) => s.setBottomPanelTab);
   const setBottomPanelOpen = useLayoutStore((s) => s.setBottomPanelOpen);
   const stderrCount = usePiStore((s) => s.stderrLogs.length);
+  const terminalCount = useTerminalStore((s) => s.tabs.length);
+  const requestTerminalFocus = useTerminalStore((s) => s.requestFocus);
 
   const tabs: Array<{ id: BottomPanelTab; label: string; shortcut: string; badge?: string }> = [
-    { id: "terminal", label: "TERMINAL", shortcut: "Ctrl+`" },
+    {
+      id: "terminal",
+      label: "TERMINAL",
+      shortcut: "Ctrl+`",
+      badge: terminalCount > 0 ? `(${String(terminalCount).padStart(2, "0")})` : undefined,
+    },
     {
       id: "log",
       label: "LOG",
@@ -42,6 +34,13 @@ export function BottomPanel() {
     : isVogue
       ? "h-9 px-5 border-b border-rule bg-surface"
       : "h-8 px-3 border-b-2 border-rule-strong bg-surface";
+
+  const handleSelectTab = (tabId: BottomPanelTab) => {
+    setBottomPanelTab(tabId);
+    if (tabId === "terminal") {
+      requestTerminalFocus();
+    }
+  };
 
   return (
     <section
@@ -72,7 +71,7 @@ export function BottomPanel() {
                 role="tab"
                 aria-selected={active}
                 title={`${tab.label} (${tab.shortcut})`}
-                onClick={() => setBottomPanelTab(tab.id)}
+                onClick={() => handleSelectTab(tab.id)}
                 className={`flex items-center gap-2 px-2 theme-label theme-interactive ${tabClass}`}
               >
                 <span>{tab.label}</span>
@@ -107,9 +106,12 @@ export function BottomPanel() {
         </button>
       </div>
 
-      {/* Active tab body */}
-      <div className="flex-1 min-h-0 overflow-hidden">
-        {bottomPanelTab === "terminal" ? <TerminalPlaceholder /> : <StderrLogDrawer embedded />}
+      {/* Active tab body (keep Terminal mounted across tab switches to avoid flicker) */}
+      <div className="flex-1 min-h-0 overflow-hidden relative">
+        <div className={bottomPanelTab === "terminal" ? "h-full w-full" : "hidden"}>
+          <TerminalPanel active={bottomPanelTab === "terminal"} />
+        </div>
+        {bottomPanelTab === "log" && <StderrLogDrawer embedded />}
       </div>
     </section>
   );
