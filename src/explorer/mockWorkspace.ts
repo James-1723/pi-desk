@@ -83,6 +83,40 @@ const MOCK_FILES: readonly MockFileSpec[] = [
   },
 ];
 
+const dynamicMockFiles = new Map<string, MockFileSpec>();
+
+export function upsertMockWorkspaceFile(
+  relativePath: string,
+  content: string,
+  status: GitFileStatus = "M"
+): void {
+  const normalized = relativePath.replace(/^\/+/, "");
+  dynamicMockFiles.set(normalized, {
+    relativePath: normalized,
+    content,
+    status,
+  });
+}
+
+export function getMockWorkspaceFileContent(relativePath: string): string | null {
+  const normalized = relativePath.replace(/^\/+/, "");
+  const dyn = dynamicMockFiles.get(normalized);
+  if (dyn) return dyn.content;
+  const base = MOCK_FILES.find((f) => f.relativePath === normalized);
+  return base ? base.content : null;
+}
+
+function getAllMockFiles(): MockFileSpec[] {
+  const byPath = new Map<string, MockFileSpec>();
+  for (const file of MOCK_FILES) {
+    byPath.set(file.relativePath, file);
+  }
+  for (const [rel, file] of dynamicMockFiles.entries()) {
+    byPath.set(rel, file);
+  }
+  return Array.from(byPath.values());
+}
+
 function joinPath(root: string, rel: string): string {
   const cleanRoot = root.replace(/\/+$/, "");
   return `${cleanRoot}/${rel}`;
@@ -100,7 +134,7 @@ export function buildMockWorkspaceTree(cwd: string, showHidden: boolean): FileTr
 
   const rootMap = new Map<string, DraftNode>();
 
-  for (const file of MOCK_FILES) {
+  for (const file of getAllMockFiles()) {
     if (file.hidden && !showHidden) continue;
     const parts = file.relativePath.split("/");
     let current = rootMap;
@@ -146,7 +180,7 @@ export function buildMockWorkspaceTree(cwd: string, showHidden: boolean): FileTr
 
 export function getMockGitStatus(): Record<string, GitFileStatus> {
   const out: Record<string, GitFileStatus> = {};
-  for (const file of MOCK_FILES) {
+  for (const file of getAllMockFiles()) {
     if (file.status) {
       out[file.relativePath] = file.status;
     }
@@ -160,7 +194,7 @@ export function readMockWorkspaceFile(cwd: string, targetPath: string): ReadFile
     ? targetPath.slice(cleanRoot.length + 1)
     : targetPath;
 
-  const found = MOCK_FILES.find((f) => f.relativePath === relative);
+  const found = getAllMockFiles().find((f) => f.relativePath === relative);
   if (!found) {
     return {
       path: targetPath,

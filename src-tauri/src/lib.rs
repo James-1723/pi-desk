@@ -1,9 +1,15 @@
+pub mod claude;
 pub mod error;
 pub mod explorer;
 pub mod pi;
 pub mod sessions;
 pub mod terminal;
 
+use crate::claude::{
+    ClaudePathInfo, ClaudePlanPayload, ClaudeReviewPayload, ClaudeReviewRequest,
+    ClaudeRuntimeState, WorkflowPlanFileReadPayload, WorkflowPlanFileWritePayload,
+    WorkflowStepDiffPayload, CUSTOM_CLAUDE_PATH_KEY,
+};
 use crate::error::{AppError, AppResult};
 use crate::explorer::{FileTreeNode, ReadFilePayload, WorkspaceWatcherState};
 use crate::pi::path::{PiPathInfo, CUSTOM_PI_PATH_KEY, SETTINGS_STORE_FILE};
@@ -20,6 +26,14 @@ use std::path::Path;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 use tauri_plugin_store::StoreExt;
+
+fn read_custom_claude_path(app: &AppHandle) -> Option<String> {
+    let store = app.store(SETTINGS_STORE_FILE).ok()?;
+    store
+        .get(CUSTOM_CLAUDE_PATH_KEY)
+        .and_then(|v| v.as_str().map(str::to_string))
+        .filter(|s| !s.trim().is_empty())
+}
 
 fn read_custom_pi_path(app: &AppHandle) -> Option<String> {
     let store = app.store(SETTINGS_STORE_FILE).ok()?;
@@ -381,12 +395,129 @@ fn terminal_kill_all(terminal_state: State<'_, TerminalManager>) -> AppResult<()
     Ok(())
 }
 
+async fn get_merged_path(app: &AppHandle, pi_state: &PiRuntimeState) -> String {
+    let custom_pi = read_custom_pi_path(app);
+    let resolved = pi_state.ensure_path_resolved(custom_pi).await;
+    resolved.merged_path
+}
+
+#[tauri::command]
+async fn resolve_claude_path(
+    app: AppHandle,
+    pi_state: State<'_, PiRuntimeState>,
+) -> AppResult<ClaudePathInfo> {
+    let merged_path = get_merged_path(&app, &pi_state).await;
+    let custom_claude = read_custom_claude_path(&app);
+    Ok(claude::resolve_claude_path_info(merged_path, custom_claude))
+}
+
+#[tauri::command]
+async fn set_custom_claude_path(
+    app: AppHandle,
+    pi_state: State<'_, PiRuntimeState>,
+    path: Option<String>,
+) -> AppResult<ClaudePathInfo> {
+    let normalized = path.and_then(|p| {
+        let trimmed = p.trim().to_string();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        }
+    });
+
+    let store = app
+        .store(SETTINGS_STORE_FILE)
+        .map_err(|e| AppError::Store(e.to_string()))?;
+
+    match &normalized {
+        Some(val) => {
+            store.set(
+                CUSTOM_CLAUDE_PATH_KEY,
+                serde_json::Value::String(val.clone()),
+            );
+        }
+        None => {
+            store.delete(CUSTOM_CLAUDE_PATH_KEY);
+        }
+    }
+    store.save().map_err(|e| AppError::Store(e.to_string()))?;
+
+    let merged_path = get_merged_path(&app, &pi_state).await;
+    Ok(claude::resolve_claude_path_info(merged_path, normalized))
+}
+
+#[tauri::command]
+async fn claude_generate_plan(
+    app: AppHandle,
+    pi_state: State<'_, PiRuntimeState>,
+    claude_state: State<'_, ClaudeRuntimeState>,
+    cwd: String,
+    goal: String,
+    existing_plan_md: Option<String>,
+) -> AppResult<ClaudePlanPayload> {
+    let merged_path = get_merged_path(&app, &pi_state).await;
+    let custom_claude = read_custom_claude_path(&app);
+    claude::generate_plan(
+        &claude_state,
+        &merged_path,
+        custom_claude.as_deref(),
+        &cwd,
+        &goal,
+        existing_plan_md.as_deref(),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn claude_review_step(
+    app: AppHandle,
+    pi_state: State<'_, PiRuntimeState>,
+    claude_state: State<'_, ClaudeRuntimeState>,
+    request: ClaudeReviewRequest,
+) -> AppResult<ClaudeReviewPayload> {
+    let merged_path = get_merged_path(&app, &pi_state).await;
+    let custom_claude = read_custom_claude_path(&app);
+    claude::review_step(
+        &claude_state,
+        &merged_path,
+        custom_claude.as_deref(),
+        &request,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn claude_cancel(claude_state: State<'_, ClaudeRuntimeState>) -> AppResult<bool> {
+    Ok(claude_state.cancel_active().await)
+}
+
+#[tauri::command]
+async fn workflow_read_plan(cwd: String) -> AppResult<WorkflowPlanFileReadPayload> {
+    claude::read_workspace_plan(&cwd).await
+}
+
+#[tauri::command]
+async fn workflow_write_plan(
+    cwd: String,
+    markdown: String,
+    plan_json: String,
+) -> AppResult<WorkflowPlanFileWritePayload> {
+    claude::write_workspace_plan(&cwd, &markdown, &plan_json).await
+}
+
+#[tauri::command]
+async fn workflow_get_step_diff(cwd: String) -> AppResult<WorkflowStepDiffPayload> {
+    claude::get_step_diff(&cwd).await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
         .manage(PiRuntimeState::new())
         .manage(WorkspaceWatcherState::new())
         .manage(TerminalManager::new())
+        .manage(ClaudeRuntimeState::new())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(tauri_plugin_shell::init())
@@ -439,6 +570,8 @@ pub fn run() {
                 let terminals = app_handle.state::<TerminalManager>();
                 terminals.kill_all();
                 tauri::async_runtime::block_on(async move {
+                    let claude = app_handle.state::<ClaudeRuntimeState>();
+                    let _ = claude.cancel_active().await;
                     let state = app_handle.state::<PiRuntimeState>();
                     state.stop_current().await;
                 });
@@ -466,7 +599,15 @@ pub fn run() {
             terminal_write,
             terminal_resize,
             terminal_kill,
-            terminal_kill_all
+            terminal_kill_all,
+            resolve_claude_path,
+            set_custom_claude_path,
+            claude_generate_plan,
+            claude_review_step,
+            claude_cancel,
+            workflow_read_plan,
+            workflow_write_plan,
+            workflow_get_step_diff
         ])
         .build(tauri::generate_context!())
         .expect("error while building Luther Tauri application");
@@ -479,6 +620,8 @@ pub fn run() {
             let terminals = handle.state::<TerminalManager>();
             terminals.kill_all();
             tauri::async_runtime::block_on(async move {
+                let claude = handle.state::<ClaudeRuntimeState>();
+                let _ = claude.cancel_active().await;
                 let state = handle.state::<PiRuntimeState>();
                 state.stop_current().await;
             });

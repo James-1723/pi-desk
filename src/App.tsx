@@ -20,6 +20,7 @@ import { LAYOUT_BOUNDS, useLayoutStore } from "./store/useLayoutStore";
 import { usePiStore } from "./store/usePiStore";
 import { useSessionHistoryStore } from "./store/useSessionHistoryStore";
 import { useTerminalStore } from "./store/useTerminalStore";
+import { useWorkflowStore } from "./store/useWorkflowStore";
 
 function isMacPlatform(): boolean {
   if (typeof navigator === "undefined") return true;
@@ -46,6 +47,7 @@ export default function App() {
       : (openTabs.find((t) => t.path === activeCenterTab) ?? null);
 
   const syncSessions = useSessionHistoryStore((s) => s.syncWorkspace);
+  const syncWorkflow = useWorkflowStore((s) => s.syncWorkspace);
   const isReviewingHistory = useSessionHistoryStore((s) =>
     Boolean(s.previewPath || s.previewSession || s.previewLoading || s.previewError)
   );
@@ -83,8 +85,15 @@ export default function App() {
   }, [cwd, transportMode, syncSessions]);
 
   useEffect(() => {
+    if (cwd) {
+      void syncWorkflow(cwd);
+    }
+  }, [cwd, transportMode, syncWorkflow]);
+
+  useEffect(() => {
     const onBeforeUnload = () => {
       void useTerminalStore.getState().disposeAll();
+      void useWorkflowStore.getState().cancelActiveOperation();
     };
     window.addEventListener("beforeunload", onBeforeUnload);
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
