@@ -1,0 +1,1258 @@
+use crate::error::{AppError, AppResult};
+use crate::pi::path::{expand_tilde, is_executable_file};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::process::Command;
+use tokio::sync::{oneshot, Mutex};
+use tokio::time::timeout;
+
+pub const CUSTOM_CLAUDE_PATH_KEY: &str = "custom_claude_path";
+const CLAUDE_TIMEOUT_SECS: u64 = 180;
+const MAX_DIFF_BYTES: usize = 48 * 1024;
+const ALLOWED_READONLY_TOOLS: &str = "Read,Glob,Grep,LS";
+
+const PLAN_JSON_SCHEMA: &str = r#"{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["title", "goal", "steps"],
+  "properties": {
+    "title": { "type": "string", "minLength": 1 },
+    "goal": { "type": "string", "minLength": 1 },
+    "notes": { "type": "string" },
+    "steps": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 12,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "title", "description", "files", "acceptance"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "title": { "type": "string", "minLength": 1 },
+          "description": { "type": "string", "minLength": 1 },
+          "files": { "type": "array", "items": { "type": "string" } },
+          "verify": { "type": "string" },
+          "acceptance": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    }
+  }
+}"#;
+
+const REVIEW_JSON_SCHEMA: &str = r#"{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["verdict", "summary", "issues", "fixes"],
+  "properties": {
+    "verdict": { "type": "string", "enum": ["PASS", "FAIL"] },
+    "summary": { "type": "string", "minLength": 1 },
+    "issues": { "type": "array", "items": { "type": "string" } },
+    "fixes": { "type": "array", "items": { "type": "string" } }
+  }
+}"#;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudePathInfo {
+    pub path: Option<String>,
+    pub custom_path: Option<String>,
+    pub merged_path: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudePlanPayload {
+    pub plan_json: Value,
+    pub raw_output: String,
+    pub session_id: Option<String>,
+    pub cost_usd: Option<f64>,
+    pub duration_ms: Option<u64>,
+    pub model: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudeReviewPayload {
+    pub verdict: String,
+    pub summary: String,
+    pub issues: Vec<String>,
+    pub fixes: Vec<String>,
+    pub raw_output: String,
+    pub reviewer: String,
+    pub duration_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudeReviewRequest {
+    pub cwd: String,
+    pub plan_title: String,
+    pub plan_goal: String,
+    pub step_id: String,
+    pub step_title: String,
+    pub step_description: String,
+    pub step_files: Vec<String>,
+    pub step_acceptance: Vec<String>,
+    pub execution_summary: String,
+    pub diff_text: String,
+    pub diff_stat: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowPlanFileReadPayload {
+    pub exists: bool,
+    pub path: String,
+    pub content: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowPlanFileWritePayload {
+    pub plan_md_path: String,
+    pub plan_json_path: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowStepDiffPayload {
+    pub is_git_repo: bool,
+    pub status_summary: String,
+    pub diff_stat: String,
+    pub diff_text: String,
+    pub truncated: bool,
+}
+
+struct ActiveRunSlot {
+    run_id: u64,
+    cancel_tx: oneshot::Sender<()>,
+}
+
+pub struct ClaudeRuntimeState {
+    next_run_id: Arc<Mutex<u64>>,
+    active_run: Arc<Mutex<Option<ActiveRunSlot>>>,
+}
+
+impl Default for ClaudeRuntimeState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ClaudeRuntimeState {
+    pub fn new() -> Self {
+        Self {
+            next_run_id: Arc::new(Mutex::new(1)),
+            active_run: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    pub async fn cancel_active(&self) -> bool {
+        let mut guard = self.active_run.lock().await;
+        if let Some(slot) = guard.take() {
+            let _ = slot.cancel_tx.send(());
+            return true;
+        }
+        false
+    }
+
+    async fn register_run(&self) -> AppResult<(u64, oneshot::Receiver<()>)> {
+        let mut guard = self.active_run.lock().await;
+        if guard.is_some() {
+            return Err(AppError::Claude(
+                "Another Claude planning or review request is already running.".to_string(),
+            ));
+        }
+        let mut id_guard = self.next_run_id.lock().await;
+        let run_id = *id_guard;
+        *id_guard += 1;
+        drop(id_guard);
+
+        let (tx, rx) = oneshot::channel();
+        *guard = Some(ActiveRunSlot {
+            run_id,
+            cancel_tx: tx,
+        });
+        Ok((run_id, rx))
+    }
+
+    async fn clear_run(&self, run_id: u64) {
+        let mut guard = self.active_run.lock().await;
+        if guard.as_ref().is_some_and(|slot| slot.run_id == run_id) {
+            *guard = None;
+        }
+    }
+
+    pub async fn run_claude_json(
+        &self,
+        claude_bin: &Path,
+        merged_path: &str,
+        cwd: &str,
+        prompt: &str,
+        json_schema: &str,
+    ) -> AppResult<String> {
+        let work_dir = Path::new(cwd.trim());
+        if !work_dir.is_dir() {
+            return Err(AppError::InvalidPath(format!(
+                "Workspace directory does not exist: {}",
+                cwd
+            )));
+        }
+
+        let (run_id, cancel_rx) = self.register_run().await?;
+
+        let result = self
+            .run_claude_inner(claude_bin, merged_path, work_dir, prompt, json_schema, cancel_rx)
+            .await;
+
+        self.clear_run(run_id).await;
+        result
+    }
+
+    async fn run_claude_inner(
+        &self,
+        claude_bin: &Path,
+        merged_path: &str,
+        work_dir: &Path,
+        prompt: &str,
+        json_schema: &str,
+        cancel_rx: oneshot::Receiver<()>,
+    ) -> AppResult<String> {
+        let effective_path = match claude_bin.parent().and_then(|p| p.to_str()) {
+            Some(parent) if !parent.is_empty() && !merged_path.split(':').any(|d| d == parent) => {
+                if merged_path.is_empty() {
+                    parent.to_string()
+                } else {
+                    format!("{}:{}", parent, merged_path)
+                }
+            }
+            _ => merged_path.to_string(),
+        };
+
+        let mut cmd = Command::new(claude_bin);
+        cmd.current_dir(work_dir)
+            .env("PATH", effective_path)
+            .args([
+                "-p",
+                "--output-format",
+                "json",
+                "--json-schema",
+                json_schema,
+                "--allowedTools",
+                ALLOWED_READONLY_TOOLS,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| AppError::Claude(format!("Failed to spawn claude CLI: {}", e)))?;
+
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(prompt.as_bytes())
+                .await
+                .map_err(|e| AppError::Claude(format!("Failed to write prompt to claude stdin: {}", e)))?;
+            let _ = stdin.shutdown().await;
+        }
+
+        let mut stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| AppError::Claude("Claude stdout handle unavailable".to_string()))?;
+        let mut stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| AppError::Claude("Claude stderr handle unavailable".to_string()))?;
+
+        let stdout_task = tokio::spawn(async move {
+            let mut buf = Vec::new();
+            let _ = stdout.read_to_end(&mut buf).await;
+            buf
+        });
+        let stderr_task = tokio::spawn(async move {
+            let mut buf = Vec::new();
+            let _ = stderr.read_to_end(&mut buf).await;
+            buf
+        });
+
+        let wait_outcome = tokio::select! {
+            status_res = timeout(Duration::from_secs(CLAUDE_TIMEOUT_SECS), child.wait()) => {
+                match status_res {
+                    Ok(Ok(status)) => Ok(status),
+                    Ok(Err(e)) => Err(AppError::Claude(format!("Claude process wait failed: {}", e))),
+                    Err(_) => {
+                        let _ = child.kill().await;
+                        let _ = child.wait().await;
+                        Err(AppError::Claude(format!(
+                            "Claude CLI timed out after {} seconds.",
+                            CLAUDE_TIMEOUT_SECS
+                        )))
+                    }
+                }
+            }
+            _ = cancel_rx => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                Err(AppError::Claude("Claude request cancelled by user.".to_string()))
+            }
+        };
+
+        let status = match wait_outcome {
+            Ok(s) => s,
+            Err(err) => {
+                stdout_task.abort();
+                stderr_task.abort();
+                return Err(err);
+            }
+        };
+
+        let stdout_bytes = stdout_task.await.unwrap_or_default();
+        let stderr_bytes = stderr_task.await.unwrap_or_default();
+        let stdout_text = String::from_utf8_lossy(&stdout_bytes).trim().to_string();
+        let stderr_text = String::from_utf8_lossy(&stderr_bytes).trim().to_string();
+
+        if !status.success() {
+            let detail = if !stderr_text.is_empty() {
+                stderr_text
+            } else if !stdout_text.is_empty() {
+                stdout_text
+            } else {
+                format!("Exit code {:?}", status.code())
+            };
+            return Err(AppError::Claude(format!("claude CLI failed: {}", detail)));
+        }
+
+        if stdout_text.is_empty() {
+            return Err(AppError::Claude(
+                "claude CLI exited successfully but returned empty stdout.".to_string(),
+            ));
+        }
+
+        Ok(stdout_text)
+    }
+}
+
+fn parse_semver_tuple(name: &str) -> (u64, u64, u64) {
+    let trimmed = name.trim().strip_prefix('v').unwrap_or(name.trim());
+    let mut parts = trimmed.split('.');
+    let major = parts.next().and_then(|p| p.parse::<u64>().ok()).unwrap_or(0);
+    let minor = parts.next().and_then(|p| p.parse::<u64>().ok()).unwrap_or(0);
+    let patch = parts
+        .next()
+        .and_then(|p| p.split('-').next())
+        .and_then(|p| p.parse::<u64>().ok())
+        .unwrap_or(0);
+    (major, minor, patch)
+}
+
+fn discover_versioned_claude_bins(base_dir: &Path, sub_rel: &[&str]) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(base_dir) else {
+        return Vec::new();
+    };
+    let mut versioned: Vec<((u64, u64, u64), PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let mut candidate = entry.path();
+        if !candidate.is_dir() {
+            continue;
+        }
+        for seg in sub_rel {
+            candidate = candidate.join(seg);
+        }
+        if is_executable_file(&candidate) {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            versioned.push((parse_semver_tuple(&name), candidate));
+        }
+    }
+    versioned.sort_by(|a, b| b.0.cmp(&a.0));
+    versioned.into_iter().map(|(_, p)| p).collect()
+}
+
+fn well_known_claude_candidates() -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+
+    if let Ok(home_str) = std::env::var("HOME") {
+        let home = PathBuf::from(&home_str);
+        // Official Claude Code local/native installer & common user bin locations
+        candidates.push(home.join(".claude").join("local").join("claude"));
+        candidates.push(
+            home.join(".claude")
+                .join("local")
+                .join("node_modules")
+                .join(".bin")
+                .join("claude"),
+        );
+        candidates.push(home.join(".claude").join("bin").join("claude"));
+        candidates.push(home.join(".local").join("bin").join("claude"));
+        candidates.push(home.join(".npm-global").join("bin").join("claude"));
+        candidates.push(home.join(".npm").join("bin").join("claude"));
+        candidates.push(home.join("Library").join("pnpm").join("claude"));
+        candidates.push(home.join(".local").join("share").join("pnpm").join("claude"));
+        candidates.push(home.join(".bun").join("bin").join("claude"));
+        candidates.push(home.join(".volta").join("bin").join("claude"));
+        candidates.push(home.join(".asdf").join("shims").join("claude"));
+        candidates.push(home.join(".local").join("share").join("mise").join("shims").join("claude"));
+        candidates.push(home.join(".mise").join("shims").join("claude"));
+        candidates.push(home.join(".fnm").join("current").join("bin").join("claude"));
+        candidates.push(
+            home.join("Library")
+                .join("Application Support")
+                .join("fnm")
+                .join("aliases")
+                .join("default")
+                .join("bin")
+                .join("claude"),
+        );
+
+        // Versioned fnm installations (macOS & XDG)
+        candidates.extend(discover_versioned_claude_bins(
+            &home
+                .join("Library")
+                .join("Application Support")
+                .join("fnm")
+                .join("node-versions"),
+            &["installation", "bin", "claude"],
+        ));
+        candidates.extend(discover_versioned_claude_bins(
+            &home
+                .join(".local")
+                .join("share")
+                .join("fnm")
+                .join("node-versions"),
+            &["installation", "bin", "claude"],
+        ));
+
+        // Claude Desktop bundled claude-code CLI on macOS (newest version first)
+        candidates.extend(discover_versioned_claude_bins(
+            &home
+                .join("Library")
+                .join("Application Support")
+                .join("Claude")
+                .join("claude-code"),
+            &["claude"],
+        ));
+    }
+
+    candidates.push(PathBuf::from("/opt/homebrew/bin/claude"));
+    candidates.push(PathBuf::from("/usr/local/bin/claude"));
+    candidates.push(PathBuf::from("/usr/bin/claude"));
+
+    candidates
+}
+
+fn strip_quotes(raw: &str) -> &str {
+    let s = raw.trim();
+    if s.len() >= 2
+        && ((s.starts_with('\'') && s.ends_with('\'')) || (s.starts_with('"') && s.ends_with('"')))
+    {
+        &s[1..s.len() - 1]
+    } else {
+        s
+    }
+}
+
+/// Extracts candidate executable paths from login-shell `whence`/`type`/`command -v`/`alias` output.
+pub fn extract_claude_candidates_from_shell_output(raw: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+
+        // Case 1: direct absolute or ~ path line
+        if trimmed.starts_with('/') || trimmed.starts_with("~/") {
+            let token = trimmed.split_whitespace().next().unwrap_or(trimmed);
+            out.push(expand_tilde(strip_quotes(token)));
+            continue;
+        }
+
+        // Case 2: alias definition: `alias claude='/path/to/claude'` or `claude='/path/to/claude'`
+        if let Some(after_eq) = trimmed.split_once('=').map(|(_, rhs)| rhs) {
+            let unquoted = strip_quotes(after_eq);
+            if let Some(first_tok) = unquoted.split_whitespace().next() {
+                let cleaned = strip_quotes(first_tok);
+                if cleaned.starts_with('/') || cleaned.starts_with("~/") {
+                    out.push(expand_tilde(cleaned));
+                    continue;
+                }
+            }
+        }
+
+        // Case 3: `claude is aliased to '/path/to/claude'` or `claude is /path/to/claude`
+        for marker in ["aliased to ", " is "] {
+            if let Some((_, rhs)) = trimmed.split_once(marker) {
+                let unquoted = strip_quotes(rhs);
+                if let Some(first_tok) = unquoted.split_whitespace().next() {
+                    let cleaned = strip_quotes(first_tok);
+                    if cleaned.starts_with('/') || cleaned.starts_with("~/") {
+                        out.push(expand_tilde(cleaned));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+async fn probe_claude_from_login_shell() -> Option<PathBuf> {
+    let shell = std::env::var("SHELL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "/bin/zsh".to_string());
+
+    let probe_cmd = "whence -p claude 2>/dev/null || type -P claude 2>/dev/null || command -v claude 2>/dev/null; alias claude 2>/dev/null || true";
+    let fut = Command::new(&shell)
+        .args(["-ilc", probe_cmd])
+        .kill_on_drop(true)
+        .output();
+
+    if let Ok(Ok(output)) = timeout(Duration::from_secs(4), fut).await {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        for candidate in extract_claude_candidates_from_shell_output(&stdout) {
+            if is_executable_file(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// Finds `claude` binary checking optional custom override first, then `merged_path`,
+/// then well-known Claude Code / Node / package-manager install locations.
+pub fn find_claude_binary(merged_path: &str, custom_path: Option<&str>) -> Option<PathBuf> {
+    if let Some(custom) = custom_path.map(str::trim).filter(|s| !s.is_empty()) {
+        let expanded = expand_tilde(custom);
+        if is_executable_file(&expanded) {
+            return Some(expanded);
+        }
+    }
+
+    for dir in merged_path.split(':') {
+        if dir.is_empty() {
+            continue;
+        }
+        let candidate = Path::new(dir).join("claude");
+        if is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+
+    for candidate in well_known_claude_candidates() {
+        if is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+
+    None
+}
+
+/// Async resolver that falls back to probing the user's interactive login shell
+/// (including zsh/bash aliases created by `claude migrate-installer`) if static paths miss.
+pub async fn resolve_claude_binary_async(
+    merged_path: &str,
+    custom_path: Option<&str>,
+) -> Option<PathBuf> {
+    if let Some(found) = find_claude_binary(merged_path, custom_path) {
+        return Some(found);
+    }
+    probe_claude_from_login_shell().await
+}
+
+pub async fn resolve_claude_path_info_async(
+    merged_path: String,
+    custom_path: Option<String>,
+) -> ClaudePathInfo {
+    let resolved = resolve_claude_binary_async(&merged_path, custom_path.as_deref()).await;
+    ClaudePathInfo {
+        path: resolved.map(|p| p.to_string_lossy().into_owned()),
+        custom_path,
+        merged_path,
+    }
+}
+
+pub fn build_planning_prompt(goal: &str, existing_plan_md: Option<&str>) -> String {
+    let mut prompt = String::new();
+    prompt.push_str(
+        "You are a senior software architect creating an actionable, minimal-risk implementation plan for Pi Coding Agent.\n",
+    );
+    prompt.push_str(
+        "Inspect the workspace read-only if helpful, then produce a crisp, ordered plan in JSON matching the required schema.\n",
+    );
+    prompt.push_str("Guidelines:\n");
+    prompt.push_str("- Break the goal into 2 to 7 small, independently verifiable steps (IDs: S1, S2, ...).\n");
+    prompt.push_str("- Each step must list exact target file paths, clear implementation instructions, a short verify command if applicable, and concrete acceptance criteria.\n");
+    prompt.push_str("- Keep code identifiers and file paths in English; you may match the user's language for titles/descriptions.\n\n");
+    prompt.push_str("## User Goal\n");
+    prompt.push_str(goal.trim());
+    prompt.push('\n');
+
+    if let Some(existing) = existing_plan_md.map(str::trim).filter(|s| !s.is_empty()) {
+        prompt.push_str("\n## Existing PLAN.md Context (revise or replace cleanly)\n");
+        prompt.push_str(existing);
+        prompt.push('\n');
+    }
+
+    prompt
+}
+
+pub fn build_review_prompt(req: &ClaudeReviewRequest) -> String {
+    let mut prompt = String::new();
+    prompt.push_str(
+        "You are a strict senior code reviewer verifying a single implemented step from PLAN.md.\n",
+    );
+    prompt.push_str(
+        "Review ONLY whether this step satisfies its description and acceptance criteria cleanly, safely, and without regressions.\n",
+    );
+    prompt.push_str(
+        "Formatting rules (aligned with CODE_PROMPT):\n\
+         - Return verdict as PASS or FAIL.\n\
+         - Write summary, issues, and fixes in Traditional Chinese (繁體中文), while keeping code identifiers, file paths, and code snippets in English.\n\
+         - If PASS, keep issues and fixes empty arrays.\n\
+         - If FAIL, list concrete issues and actionable fixes.\n\n",
+    );
+
+    prompt.push_str(&format!("## Plan: {}\n", req.plan_title));
+    prompt.push_str(&format!("Overall Goal: {}\n\n", req.plan_goal));
+    prompt.push_str(&format!("## Step {}: {}\n", req.step_id, req.step_title));
+    prompt.push_str(&format!("Description:\n{}\n\n", req.step_description));
+
+    if !req.step_files.is_empty() {
+        prompt.push_str("Target Files:\n");
+        for f in &req.step_files {
+            prompt.push_str(&format!("- {}\n", f));
+        }
+        prompt.push('\n');
+    }
+
+    if !req.step_acceptance.is_empty() {
+        prompt.push_str("Acceptance Criteria:\n");
+        for a in &req.step_acceptance {
+            prompt.push_str(&format!("- {}\n", a));
+        }
+        prompt.push('\n');
+    }
+
+    if !req.execution_summary.trim().is_empty() {
+        prompt.push_str("## Pi Execution Summary\n");
+        prompt.push_str(req.execution_summary.trim());
+        prompt.push_str("\n\n");
+    }
+
+    if !req.diff_stat.trim().is_empty() {
+        prompt.push_str("## Workspace Diff Stat\n");
+        prompt.push_str(req.diff_stat.trim());
+        prompt.push_str("\n\n");
+    }
+
+    prompt.push_str("## Workspace Git Diff\n");
+    if req.diff_text.trim().is_empty() {
+        prompt.push_str("(No git diff captured; inspect the target files read-only if needed.)\n");
+    } else {
+        prompt.push_str(req.diff_text.trim());
+        prompt.push('\n');
+    }
+
+    prompt
+}
+
+fn parse_envelope(stdout: &str) -> AppResult<Value> {
+    if let Ok(val) = serde_json::from_str::<Value>(stdout) {
+        return Ok(val);
+    }
+    // Fallback: locate the last valid JSON line in stdout
+    for line in stdout.lines().rev() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('{') && trimmed.ends_with('}') {
+            if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+                return Ok(val);
+            }
+        }
+    }
+    Err(AppError::Claude(
+        "Unable to parse JSON envelope from claude CLI output.".to_string(),
+    ))
+}
+
+fn extract_json_from_text(text: &str) -> Option<Value> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+        if val.is_object() {
+            return Some(val);
+        }
+    }
+
+    // Strip markdown ```json ... ``` fences if present
+    if let Some(start) = trimmed.find("```") {
+        let after_ticks = &trimmed[start + 3..];
+        let body_start = after_ticks.find('\n').map(|idx| idx + 1).unwrap_or(0);
+        let body = &after_ticks[body_start..];
+        if let Some(end) = body.find("```") {
+            let candidate = body[..end].trim();
+            if let Ok(val) = serde_json::from_str::<Value>(candidate) {
+                if val.is_object() {
+                    return Some(val);
+                }
+            }
+        }
+    }
+
+    // Slice outermost { ... }
+    if let (Some(open), Some(close)) = (trimmed.find('{'), trimmed.rfind('}')) {
+        if close > open {
+            if let Ok(val) = serde_json::from_str::<Value>(&trimmed[open..=close]) {
+                if val.is_object() {
+                    return Some(val);
+                }
+            }
+        }
+    }
+
+    None
+}
+
+/// Parses Claude CLI JSON envelope for planning: prefers `structured_output`, falls back to `result`.
+pub fn parse_claude_plan_envelope(stdout: &str) -> AppResult<ClaudePlanPayload> {
+    let envelope = parse_envelope(stdout)?;
+
+    if envelope
+        .get("is_error")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        let err_msg = envelope
+            .get("result")
+            .and_then(Value::as_str)
+            .or_else(|| envelope.get("error").and_then(Value::as_str))
+            .unwrap_or("Claude returned is_error=true");
+        return Err(AppError::Claude(err_msg.to_string()));
+    }
+
+    let plan_json = envelope
+        .get("structured_output")
+        .filter(|v| v.is_object())
+        .cloned()
+        .or_else(|| {
+            envelope.get("result").and_then(|res| {
+                if res.is_object() {
+                    Some(res.clone())
+                } else {
+                    res.as_str().and_then(extract_json_from_text)
+                }
+            })
+        })
+        .or_else(|| {
+            if envelope.get("steps").is_some() {
+                Some(envelope.clone())
+            } else {
+                None
+            }
+        })
+        .ok_or_else(|| {
+            AppError::Claude(
+                "Claude response contained neither `structured_output` nor parseable plan JSON in `result`."
+                    .to_string(),
+            )
+        })?;
+
+    Ok(ClaudePlanPayload {
+        plan_json,
+        raw_output: stdout.to_string(),
+        session_id: envelope
+            .get("session_id")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        cost_usd: envelope.get("total_cost_usd").and_then(Value::as_f64),
+        duration_ms: envelope.get("duration_ms").and_then(Value::as_u64),
+        model: envelope
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+    })
+}
+
+fn value_to_string_list(val: Option<&Value>) -> Vec<String> {
+    val.and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_plain_verdict_text(raw: &str, duration_ms: Option<u64>) -> ClaudeReviewPayload {
+    let trimmed = raw.trim();
+    let mut lines = trimmed.lines();
+    let first = lines.find(|l| !l.trim().is_empty()).unwrap_or("");
+    let verdict = if first.to_ascii_uppercase().contains("VERDICT: PASS")
+        || first.to_ascii_uppercase().trim() == "PASS"
+    {
+        "PASS"
+    } else {
+        "FAIL"
+    };
+
+    let mut summary_lines = Vec::new();
+    let mut issues = Vec::new();
+    let mut fixes = Vec::new();
+    let mut mode = "summary";
+
+    for line in lines {
+        let t = line.trim();
+        if t.starts_with("問題") || t.to_ascii_lowercase().starts_with("issues") {
+            mode = "issues";
+            continue;
+        }
+        if t.starts_with("修正方案")
+            || t.starts_with("建議修正")
+            || t.to_ascii_lowercase().starts_with("fixes")
+        {
+            mode = "fixes";
+            continue;
+        }
+        if let Some(item) = t
+            .strip_prefix("- ")
+            .or_else(|| t.strip_prefix("* "))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            match mode {
+                "issues" => issues.push(item.to_string()),
+                "fixes" => fixes.push(item.to_string()),
+                _ => summary_lines.push(item.to_string()),
+            }
+        } else if mode == "summary" && !t.is_empty() {
+            summary_lines.push(t.to_string());
+        }
+    }
+
+    let summary = if summary_lines.is_empty() {
+        if verdict == "PASS" {
+            "審查通過，符合此步驟的驗收條件。".to_string()
+        } else {
+            "審查發現問題，請依修正方案調整後重新驗證。".to_string()
+        }
+    } else {
+        summary_lines.join(" ")
+    };
+
+    ClaudeReviewPayload {
+        verdict: verdict.to_string(),
+        summary,
+        issues,
+        fixes,
+        raw_output: trimmed.to_string(),
+        reviewer: "claude".to_string(),
+        duration_ms,
+    }
+}
+
+/// Parses Claude CLI JSON envelope for review: prefers `structured_output`, falls back to `result` JSON or `VERDICT:` text.
+pub fn parse_claude_review_envelope(stdout: &str) -> AppResult<ClaudeReviewPayload> {
+    let envelope = parse_envelope(stdout)?;
+
+    if envelope
+        .get("is_error")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        let err_msg = envelope
+            .get("result")
+            .and_then(Value::as_str)
+            .or_else(|| envelope.get("error").and_then(Value::as_str))
+            .unwrap_or("Claude review returned is_error=true");
+        return Err(AppError::Claude(err_msg.to_string()));
+    }
+
+    let duration_ms = envelope.get("duration_ms").and_then(Value::as_u64);
+
+    let structured = envelope
+        .get("structured_output")
+        .filter(|v| v.is_object())
+        .cloned()
+        .or_else(|| {
+            envelope.get("result").and_then(|res| {
+                if res.is_object() {
+                    Some(res.clone())
+                } else {
+                    res.as_str().and_then(extract_json_from_text)
+                }
+            })
+        });
+
+    if let Some(obj) = structured {
+        let verdict_raw = obj
+            .get("verdict")
+            .and_then(Value::as_str)
+            .unwrap_or("FAIL")
+            .trim()
+            .to_ascii_uppercase();
+        let verdict = if verdict_raw == "PASS" { "PASS" } else { "FAIL" }.to_string();
+        let summary = obj
+            .get("summary")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(if verdict == "PASS" {
+                "審查通過。"
+            } else {
+                "審查未通過，請檢視下方問題。"
+            })
+            .to_string();
+        let issues = value_to_string_list(obj.get("issues"));
+        let fixes = value_to_string_list(obj.get("fixes"));
+
+        let mut canonical_raw = format!("VERDICT: {}\n\n{}", verdict, summary);
+        if !issues.is_empty() {
+            canonical_raw.push_str("\n\n問題：\n");
+            for issue in &issues {
+                canonical_raw.push_str(&format!("- {}\n", issue));
+            }
+        }
+        if !fixes.is_empty() {
+            canonical_raw.push_str("\n\n修正方案：\n");
+            for fix in &fixes {
+                canonical_raw.push_str(&format!("- {}\n", fix));
+            }
+        }
+
+        return Ok(ClaudeReviewPayload {
+            verdict,
+            summary,
+            issues,
+            fixes,
+            raw_output: canonical_raw.trim().to_string(),
+            reviewer: "claude".to_string(),
+            duration_ms,
+        });
+    }
+
+    if let Some(result_text) = envelope.get("result").and_then(Value::as_str) {
+        return Ok(parse_plain_verdict_text(result_text, duration_ms));
+    }
+
+    Err(AppError::Claude(
+        "Claude review output missing both `structured_output` and `result`.".to_string(),
+    ))
+}
+
+pub async fn generate_plan(
+    state: &ClaudeRuntimeState,
+    merged_path: &str,
+    custom_claude_path: Option<&str>,
+    cwd: &str,
+    goal: &str,
+    existing_plan_md: Option<&str>,
+) -> AppResult<ClaudePlanPayload> {
+    let claude_bin = resolve_claude_binary_async(merged_path, custom_claude_path)
+        .await
+        .ok_or(AppError::ClaudeNotFound)?;
+    let prompt = build_planning_prompt(goal, existing_plan_md);
+    let stdout = state
+        .run_claude_json(&claude_bin, merged_path, cwd, &prompt, PLAN_JSON_SCHEMA)
+        .await?;
+    parse_claude_plan_envelope(&stdout)
+}
+
+pub async fn review_step(
+    state: &ClaudeRuntimeState,
+    merged_path: &str,
+    custom_claude_path: Option<&str>,
+    req: &ClaudeReviewRequest,
+) -> AppResult<ClaudeReviewPayload> {
+    let claude_bin = resolve_claude_binary_async(merged_path, custom_claude_path)
+        .await
+        .ok_or(AppError::ClaudeNotFound)?;
+    let prompt = build_review_prompt(req);
+    let stdout = state
+        .run_claude_json(&claude_bin, merged_path, &req.cwd, &prompt, REVIEW_JSON_SCHEMA)
+        .await?;
+    parse_claude_review_envelope(&stdout)
+}
+
+fn validate_workspace_root(cwd: &str) -> AppResult<PathBuf> {
+    let root = PathBuf::from(cwd.trim());
+    if !root.is_dir() {
+        return Err(AppError::InvalidPath(format!(
+            "Workspace directory does not exist: {}",
+            cwd
+        )));
+    }
+    Ok(std::fs::canonicalize(&root).unwrap_or(root))
+}
+
+pub async fn read_workspace_plan(cwd: &str) -> AppResult<WorkflowPlanFileReadPayload> {
+    let root = validate_workspace_root(cwd)?;
+    let plan_path = root.join("PLAN.md");
+    let path_str = plan_path.to_string_lossy().into_owned();
+
+    if !plan_path.is_file() {
+        return Ok(WorkflowPlanFileReadPayload {
+            exists: false,
+            path: path_str,
+            content: None,
+        });
+    }
+
+    let content = tokio::fs::read_to_string(&plan_path).await?;
+    Ok(WorkflowPlanFileReadPayload {
+        exists: true,
+        path: path_str,
+        content: Some(content),
+    })
+}
+
+pub async fn write_workspace_plan(
+    cwd: &str,
+    markdown: &str,
+    plan_json: &str,
+) -> AppResult<WorkflowPlanFileWritePayload> {
+    let root = validate_workspace_root(cwd)?;
+    let plan_md_path = root.join("PLAN.md");
+    let meta_dir = root.join(".pi-plan");
+    let plan_json_path = meta_dir.join("plan.json");
+
+    tokio::fs::write(&plan_md_path, markdown.as_bytes()).await?;
+    tokio::fs::create_dir_all(&meta_dir).await?;
+    tokio::fs::write(&plan_json_path, plan_json.as_bytes()).await?;
+
+    Ok(WorkflowPlanFileWritePayload {
+        plan_md_path: plan_md_path.to_string_lossy().into_owned(),
+        plan_json_path: plan_json_path.to_string_lossy().into_owned(),
+    })
+}
+
+async fn run_git_capture(cwd: &Path, args: &[&str]) -> Option<String> {
+    let fut = Command::new("git")
+        .arg("-C")
+        .arg(cwd)
+        .args(args)
+        .kill_on_drop(true)
+        .output();
+
+    match timeout(Duration::from_secs(10), fut).await {
+        Ok(Ok(out)) if out.status.success() => {
+            Some(String::from_utf8_lossy(&out.stdout).into_owned())
+        }
+        _ => None,
+    }
+}
+
+pub async fn get_step_diff(cwd: &str) -> AppResult<WorkflowStepDiffPayload> {
+    let root = validate_workspace_root(cwd)?;
+
+    let is_repo = run_git_capture(&root, &["rev-parse", "--is-inside-work-tree"])
+        .await
+        .map(|s| s.trim() == "true")
+        .unwrap_or(false);
+
+    if !is_repo {
+        return Ok(WorkflowStepDiffPayload {
+            is_git_repo: false,
+            status_summary: String::new(),
+            diff_stat: String::new(),
+            diff_text: String::new(),
+            truncated: false,
+        });
+    }
+
+    let status_summary = run_git_capture(&root, &["status", "--short", "--", ".", ":!PLAN.md", ":!.pi-plan"])
+        .await
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+
+    let has_head = run_git_capture(&root, &["rev-parse", "--verify", "HEAD"])
+        .await
+        .is_some();
+
+    let diff_stat = if has_head {
+        run_git_capture(&root, &["diff", "--stat", "HEAD", "--", ".", ":!PLAN.md", ":!.pi-plan"])
+            .await
+            .unwrap_or_default()
+    } else {
+        run_git_capture(&root, &["diff", "--stat", "--", ".", ":!PLAN.md", ":!.pi-plan"])
+            .await
+            .unwrap_or_default()
+    }
+    .trim()
+    .to_string();
+
+    let mut diff_text = if has_head {
+        run_git_capture(&root, &["diff", "HEAD", "--", ".", ":!PLAN.md", ":!.pi-plan"])
+            .await
+            .unwrap_or_default()
+    } else {
+        run_git_capture(&root, &["diff", "--", ".", ":!PLAN.md", ":!.pi-plan"])
+            .await
+            .unwrap_or_default()
+    };
+
+    // Append brief preview for untracked files so newly created files are visible to Claude review
+    let untracked = run_git_capture(
+        &root,
+        &[
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "--",
+            ".",
+            ":!PLAN.md",
+            ":!.pi-plan",
+        ],
+    )
+    .await
+    .unwrap_or_default();
+
+    for rel in untracked.lines().map(str::trim).filter(|s| !s.is_empty()).take(10) {
+        if diff_text.len() >= MAX_DIFF_BYTES {
+            break;
+        }
+        let full = root.join(rel);
+        if let Ok(bytes) = tokio::fs::read(&full).await {
+            if !bytes.iter().take(4096).any(|&b| b == 0) {
+                let text = String::from_utf8_lossy(&bytes);
+                let snippet: String = text.chars().take(4000).collect();
+                diff_text.push_str(&format!("\n--- /dev/null\n+++ b/{}\n{}\n", rel, snippet));
+            }
+        }
+    }
+
+    let mut truncated = false;
+    if diff_text.len() > MAX_DIFF_BYTES {
+        let mut end = MAX_DIFF_BYTES;
+        while !diff_text.is_char_boundary(end) && end > 0 {
+            end -= 1;
+        }
+        diff_text.truncate(end);
+        diff_text.push_str("\n\n... [diff truncated at 48KB] ...");
+        truncated = true;
+    }
+
+    Ok(WorkflowStepDiffPayload {
+        is_git_repo: true,
+        status_summary,
+        diff_stat,
+        diff_text,
+        truncated,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_plan_prefers_structured_output() {
+        let stdout = r#"{
+            "type": "result",
+            "is_error": false,
+            "result": "ignored text",
+            "structured_output": {
+                "title": "Demo Plan",
+                "goal": "Ship Stage 5",
+                "steps": [
+                    {
+                        "id": "S1",
+                        "title": "Step One",
+                        "description": "Do thing",
+                        "files": ["src/App.tsx"],
+                        "acceptance": ["Works"]
+                    }
+                ]
+            },
+            "duration_ms": 1200
+        }"#;
+
+        let parsed = parse_claude_plan_envelope(stdout).expect("should parse structured_output");
+        assert_eq!(parsed.plan_json["title"], "Demo Plan");
+        assert_eq!(parsed.duration_ms, Some(1200));
+    }
+
+    #[test]
+    fn parse_plan_falls_back_to_fenced_result_json() {
+        let stdout = r#"{
+            "type": "result",
+            "is_error": false,
+            "result": "Here is the plan:\n```json\n{\"title\":\"Fallback Plan\",\"goal\":\"Goal\",\"steps\":[{\"id\":\"S1\",\"title\":\"A\",\"description\":\"B\",\"files\":[],\"acceptance\":[]}]}\n```"
+        }"#;
+
+        let parsed = parse_claude_plan_envelope(stdout).expect("should fallback to result");
+        assert_eq!(parsed.plan_json["title"], "Fallback Plan");
+    }
+
+    #[test]
+    fn parse_review_prefers_structured_output_and_falls_back_to_verdict_text() {
+        let structured = r#"{
+            "type": "result",
+            "is_error": false,
+            "structured_output": {
+                "verdict": "PASS",
+                "summary": "所有驗收條件皆已達成。",
+                "issues": [],
+                "fixes": []
+            }
+        }"#;
+        let p1 = parse_claude_review_envelope(structured).expect("structured review");
+        assert_eq!(p1.verdict, "PASS");
+        assert!(p1.issues.is_empty());
+
+        let plain = r#"{
+            "type": "result",
+            "is_error": false,
+            "result": "VERDICT: FAIL\n缺少錯誤處理。\n\n問題：\n- 未處理空路徑\n\n修正方案：\n- 回傳 InvalidPath"
+        }"#;
+        let p2 = parse_claude_review_envelope(plain).expect("plain verdict review");
+        assert_eq!(p2.verdict, "FAIL");
+        assert_eq!(p2.issues, vec!["未處理空路徑"]);
+        assert_eq!(p2.fixes, vec!["回傳 InvalidPath"]);
+    }
+
+    #[test]
+    fn extract_claude_candidates_handles_paths_and_shell_aliases() {
+        let output = "\
+/opt/homebrew/bin/claude
+claude='/Users/demo/.claude/local/claude'
+alias claude=\"/usr/local/bin/claude --dangerously-skip-permissions\"
+claude is aliased to '/Users/demo/.local/bin/claude'
+claude is /Users/demo/.bun/bin/claude
+";
+        let paths = extract_claude_candidates_from_shell_output(output);
+        let strs: Vec<String> = paths
+            .into_iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            strs,
+            vec![
+                "/opt/homebrew/bin/claude",
+                "/Users/demo/.claude/local/claude",
+                "/usr/local/bin/claude",
+                "/Users/demo/.local/bin/claude",
+                "/Users/demo/.bun/bin/claude",
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_semver_tuple_orders_versions_descending() {
+        assert!(parse_semver_tuple("v22.14.0") > parse_semver_tuple("v20.19.1"));
+        assert!(parse_semver_tuple("2.1.10-beta") > parse_semver_tuple("2.1.2"));
+    }
+}

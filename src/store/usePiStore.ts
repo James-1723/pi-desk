@@ -127,6 +127,8 @@ interface PiStoreState {
   stderrLogs: StderrLogEntry[];
   processExitInfo: PiExitPayload | null;
   rpcError: string | null;
+  agentSettledSeq: number;
+  lastStopReason: string | null;
 
   sidebarOpen: boolean;
   logsOpen: boolean;
@@ -336,6 +338,8 @@ export const usePiStore = create<PiStoreState>((set, get) => ({
   stderrLogs: [],
   processExitInfo: null,
   rpcError: null,
+  agentSettledSeq: 0,
+  lastStopReason: null,
 
   sidebarOpen: useLayoutStore.getState().primarySidebarOpen,
   logsOpen:
@@ -576,7 +580,12 @@ export const usePiStore = create<PiStoreState>((set, get) => ({
         }
 
         case "agent_start": {
-          set({ isStreaming: true, connectionStatus: "streaming", rpcError: null });
+          set({
+            isStreaming: true,
+            connectionStatus: "streaming",
+            rpcError: null,
+            lastStopReason: null,
+          });
           break;
         }
 
@@ -585,6 +594,7 @@ export const usePiStore = create<PiStoreState>((set, get) => ({
           set((s) => ({
             isStreaming: false,
             connectionStatus: s.processExitInfo ? "exited" : "connected",
+            agentSettledSeq: s.agentSettledSeq + 1,
             messages: s.messages.map((m) =>
               m.isStreaming ? { ...m, isStreaming: false } : m
             ),
@@ -814,7 +824,10 @@ export const usePiStore = create<PiStoreState>((set, get) => ({
                   usage: aMsg.usage,
                 });
               }
-              return { messages };
+              return {
+                messages,
+                lastStopReason: aMsg.stopReason ?? s.lastStopReason,
+              };
             });
             activeStreamingMsgId = null;
           }

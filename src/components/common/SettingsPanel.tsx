@@ -2,6 +2,7 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { useEffect, useState } from "react";
 import { isTauriRuntime } from "../../pi/transport";
 import { usePiStore } from "../../store/usePiStore";
+import { useWorkflowStore } from "../../store/useWorkflowStore";
 import { useTheme, type ThemeId } from "../../styles/theme";
 
 const THEME_OPTIONS: Array<{
@@ -56,7 +57,7 @@ function ThemeSwatchStrip({
 
 /**
  * Docked Settings drawer (NO translucent overlay/backdrop).
- * Allows switching visual themes (persisted via tauri-plugin-store) and inspecting/overriding `pi` binary path.
+ * Allows switching visual themes (persisted via tauri-plugin-store) and inspecting/overriding `pi` and `claude` binary paths.
  */
 export function SettingsPanel() {
   const { theme, setTheme, isVogue, isSynthwave } = useTheme();
@@ -69,14 +70,29 @@ export function SettingsPanel() {
   const skillsDir = usePiStore((s) => s.skillsDir);
   const availableSkills = usePiStore((s) => s.availableSkills);
   const setSkillsDir = usePiStore((s) => s.setSkillsDir);
+  const claudePathInfo = useWorkflowStore((s) => s.claudePathInfo);
+  const refreshClaudePath = useWorkflowStore((s) => s.refreshClaudePath);
+  const setCustomClaudePath = useWorkflowStore((s) => s.setCustomClaudePath);
 
   const [draftPath, setDraftPath] = useState(piPathInfo?.customPath ?? "");
+  const [draftClaudePath, setDraftClaudePath] = useState(claudePathInfo?.customPath ?? "");
   const [draftSkillsDir, setDraftSkillsDir] = useState(skillsDir);
   const [saving, setSaving] = useState(false);
+  const [savingClaude, setSavingClaude] = useState(false);
 
   useEffect(() => {
     setDraftPath(piPathInfo?.customPath ?? "");
   }, [piPathInfo?.customPath, settingsOpen]);
+
+  useEffect(() => {
+    setDraftClaudePath(claudePathInfo?.customPath ?? "");
+  }, [claudePathInfo?.customPath, settingsOpen]);
+
+  useEffect(() => {
+    if (settingsOpen) {
+      void refreshClaudePath();
+    }
+  }, [settingsOpen, refreshClaudePath]);
 
   useEffect(() => {
     setDraftSkillsDir(skillsDir);
@@ -117,6 +133,41 @@ export function SettingsPanel() {
       await setCustomPiPath(null);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleBrowseClaudeBinary = async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const selected = await openDialog({
+        directory: false,
+        multiple: false,
+        title: "Select claude Executable",
+      });
+      if (typeof selected === "string" && selected.trim()) {
+        setDraftClaudePath(selected);
+      }
+    } catch {
+      // Cancelled
+    }
+  };
+
+  const handleSaveClaude = async () => {
+    setSavingClaude(true);
+    try {
+      await setCustomClaudePath(draftClaudePath.trim() ? draftClaudePath.trim() : null);
+    } finally {
+      setSavingClaude(false);
+    }
+  };
+
+  const handleResetClaude = async () => {
+    setSavingClaude(true);
+    try {
+      setDraftClaudePath("");
+      await setCustomClaudePath(null);
+    } finally {
+      setSavingClaude(false);
     }
   };
 
@@ -344,6 +395,51 @@ export function SettingsPanel() {
             </div>
           </div>
 
+          {/* Claude CLI Executable */}
+          <div className="py-5 flex flex-col gap-3">
+            <div className="theme-heading text-[12px] text-ink-muted">CLAUDE CLI EXECUTABLE</div>
+            <div className="font-mono text-caption break-all py-2 px-3 rounded-control border border-rule bg-terminal-bg text-terminal-text">
+              {claudePathInfo?.path ?? (tauriAvailable ? "(Not found)" : "(Mock Claude active)")}
+            </div>
+            <div className="flex items-stretch rounded-control border border-rule-strong bg-surface focus-within:border-status-success theme-focus-glow theme-interactive">
+              <input
+                id="custom-claude-path"
+                type="text"
+                value={draftClaudePath}
+                disabled={!tauriAvailable}
+                onChange={(e) => setDraftClaudePath(e.target.value)}
+                placeholder="/opt/homebrew/bin/claude"
+                className="flex-1 min-w-0 px-3 py-2 bg-transparent text-ink placeholder:text-ink-muted disabled:text-ink-muted font-mono text-caption focus-visible:outline-none"
+              />
+              <button
+                type="button"
+                disabled={!tauriAvailable}
+                onClick={() => void handleBrowseClaudeBinary()}
+                className="px-3 border-l border-rule-strong bg-surface-raised text-ink theme-label enabled:hover:text-status-success theme-interactive disabled:bg-surface-subtle disabled:text-ink-muted disabled:cursor-not-allowed"
+              >
+                PICK
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                disabled={!tauriAvailable || savingClaude}
+                onClick={() => void handleSaveClaude()}
+                className="py-2 px-3 rounded-control border border-accent bg-surface text-ink theme-label enabled:hover:bg-accent enabled:hover:text-accent-ink enabled:theme-glow theme-interactive disabled:border-rule disabled:bg-surface-subtle disabled:text-ink-muted disabled:cursor-not-allowed"
+              >
+                {savingClaude ? "SAVING…" : "SAVE"}
+              </button>
+              <button
+                type="button"
+                disabled={!tauriAvailable || savingClaude}
+                onClick={() => void handleResetClaude()}
+                className="py-2 px-3 rounded-control border border-rule-strong bg-surface text-ink theme-label enabled:hover:border-status-success enabled:hover:text-status-success theme-interactive disabled:bg-surface-subtle disabled:text-ink-muted disabled:cursor-not-allowed"
+              >
+                RESET AUTO
+              </button>
+            </div>
+          </div>
+
           {piPathInfo?.mergedPath && (
             <div className="pt-5 flex flex-col gap-2">
               <div className="theme-heading text-[12px] text-ink-muted">MERGED LOGIN PATH</div>
@@ -546,6 +642,51 @@ export function SettingsPanel() {
             </div>
           </div>
 
+          {/* Claude CLI Executable */}
+          <div className="py-6 flex flex-col gap-3">
+            <div className="theme-label text-ink-muted">CLAUDE CLI EXECUTABLE</div>
+            <div className="font-mono text-caption break-all py-2.5 px-3 border-t border-b border-rule bg-surface-subtle text-ink">
+              {claudePathInfo?.path ?? (tauriAvailable ? "(Not found)" : "(Mock Claude active)")}
+            </div>
+            <div className="flex items-stretch border border-rule-strong">
+              <input
+                id="custom-claude-path-vogue"
+                type="text"
+                value={draftClaudePath}
+                disabled={!tauriAvailable}
+                onChange={(e) => setDraftClaudePath(e.target.value)}
+                placeholder="/opt/homebrew/bin/claude"
+                className="flex-1 min-w-0 px-3 py-2 bg-surface text-ink placeholder:text-ink-muted disabled:bg-surface-subtle disabled:text-ink-muted font-mono text-caption focus-visible:outline-none"
+              />
+              <button
+                type="button"
+                disabled={!tauriAvailable}
+                onClick={() => void handleBrowseClaudeBinary()}
+                className="px-3 border-l border-rule-strong bg-surface text-ink theme-label enabled:hover:bg-ink enabled:hover:text-accent-ink theme-interactive disabled:bg-surface-subtle disabled:text-ink-muted disabled:cursor-not-allowed"
+              >
+                PICK
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                disabled={!tauriAvailable || savingClaude}
+                onClick={() => void handleSaveClaude()}
+                className="py-2 px-3 border border-ink bg-ink text-accent-ink theme-label enabled:hover:bg-accent enabled:hover:border-accent theme-interactive disabled:border-rule disabled:bg-surface-subtle disabled:text-ink-muted disabled:cursor-not-allowed"
+              >
+                {savingClaude ? "SAVING…" : "SAVE"}
+              </button>
+              <button
+                type="button"
+                disabled={!tauriAvailable || savingClaude}
+                onClick={() => void handleResetClaude()}
+                className="py-2 px-3 border border-rule-strong bg-surface text-ink theme-label enabled:hover:border-ink enabled:hover:bg-ink enabled:hover:text-accent-ink theme-interactive disabled:bg-surface-subtle disabled:text-ink-muted disabled:cursor-not-allowed"
+              >
+                RESET AUTO
+              </button>
+            </div>
+          </div>
+
           {piPathInfo?.mergedPath && (
             <div className="pt-6 flex flex-col gap-2">
               <div className="theme-label text-ink-muted">MERGED LOGIN PATH</div>
@@ -723,6 +864,51 @@ export function SettingsPanel() {
               className="py-2 px-3 border-2 border-rule-strong bg-surface text-ink theme-label hover:bg-ink hover:text-accent-ink theme-interactive"
             >
               DEFAULT
+            </button>
+          </div>
+        </div>
+
+        {/* Claude CLI Executable */}
+        <div className="border-2 border-rule-strong p-3 bg-surface-elevated flex flex-col gap-2">
+          <div className="theme-label text-ink-soft">CLAUDE CLI EXECUTABLE</div>
+          <div className="font-mono text-caption break-all p-2 border border-rule bg-surface-subtle text-ink">
+            {claudePathInfo?.path ?? (tauriAvailable ? "(Not found)" : "(Mock Claude active)")}
+          </div>
+          <div className="flex items-stretch">
+            <input
+              id="custom-claude-path-bauhaus"
+              type="text"
+              value={draftClaudePath}
+              disabled={!tauriAvailable}
+              onChange={(e) => setDraftClaudePath(e.target.value)}
+              placeholder="/opt/homebrew/bin/claude"
+              className="flex-1 min-w-0 px-2.5 py-2 border-2 border-rule-strong bg-surface-elevated text-ink placeholder:text-ink-muted disabled:bg-surface-subtle disabled:text-ink-muted font-mono text-caption focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+            />
+            <button
+              type="button"
+              disabled={!tauriAvailable}
+              onClick={() => void handleBrowseClaudeBinary()}
+              className="px-2.5 border-y-2 border-r-2 border-rule-strong bg-surface text-ink theme-label enabled:hover:bg-ink enabled:hover:text-accent-ink theme-interactive disabled:bg-surface-subtle disabled:text-ink-muted disabled:cursor-not-allowed"
+            >
+              PICK
+            </button>
+          </div>
+          <div className="grid grid-cols-2 gap-2 pt-1">
+            <button
+              type="button"
+              disabled={!tauriAvailable || savingClaude}
+              onClick={() => void handleSaveClaude()}
+              className="py-2 px-3 border-2 border-rule-strong bg-accent text-accent-ink theme-label enabled:hover:bg-ink enabled:hover:text-accent-ink theme-interactive disabled:bg-surface-subtle disabled:text-ink-muted disabled:cursor-not-allowed"
+            >
+              {savingClaude ? "SAVING…" : "SAVE"}
+            </button>
+            <button
+              type="button"
+              disabled={!tauriAvailable || savingClaude}
+              onClick={() => void handleResetClaude()}
+              className="py-2 px-3 border-2 border-rule-strong bg-surface text-ink theme-label enabled:hover:bg-ink enabled:hover:text-accent-ink theme-interactive disabled:bg-surface-subtle disabled:text-ink-muted disabled:cursor-not-allowed"
+            >
+              RESET AUTO
             </button>
           </div>
         </div>

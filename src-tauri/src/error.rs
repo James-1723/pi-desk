@@ -32,6 +32,12 @@ pub enum AppError {
 
     #[error("Terminal error: {0}")]
     Terminal(String),
+
+    #[error("Claude CLI executable not found in PATH or custom configuration")]
+    ClaudeNotFound,
+
+    #[error("Claude workflow error: {0}")]
+    Claude(String),
 }
 
 impl AppError {
@@ -47,6 +53,8 @@ impl AppError {
             Self::UnsupportedImage(_) => "UNSUPPORTED_IMAGE",
             Self::Watcher(_) => "WATCHER_ERROR",
             Self::Terminal(_) => "TERMINAL_ERROR",
+            Self::ClaudeNotFound => "CLAUDE_NOT_FOUND",
+            Self::Claude(_) => "CLAUDE_ERROR",
         }
     }
 }
