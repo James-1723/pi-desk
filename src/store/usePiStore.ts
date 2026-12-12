@@ -142,7 +142,8 @@ interface PiStoreState {
   abort: () => Promise<void>;
   newSession: () => Promise<void>;
   switchSession: (sessionPath: string) => Promise<boolean>;
-  selectModel: (provider: string, modelId: string) => Promise<void>;
+  selectModel: (provider: string, modelId: string) => Promise<boolean>;
+  setThinkingLevel: (level: ThinkingLevel) => Promise<void>;
   restartPi: () => Promise<void>;
   setCustomPiPath: (path: string | null) => Promise<void>;
   refreshSkills: () => Promise<void>;
@@ -158,6 +159,7 @@ interface PiStoreState {
 let activeTransport: PiTransport | null = null;
 let transportCleanupFns: Array<() => void> = [];
 const pendingSwitchResolvers = new Map<string, (ok: boolean) => void>();
+const pendingModelResolvers = new Map<string, (ok: boolean) => void>();
 let cmdSeq = 1;
 let logSeq = 1;
 let activeStreamingMsgId: string | null = null;
@@ -488,6 +490,13 @@ export const usePiStore = create<PiStoreState>((set, get) => ({
                 resolver(false);
               }
             }
+            if (record.command === "set_model" && record.id) {
+              const resolver = pendingModelResolvers.get(record.id);
+              if (resolver) {
+                pendingModelResolvers.delete(record.id);
+                resolver(false);
+              }
+            }
             set({ rpcError: `[${record.command}] ${record.error}` });
             return;
           }
@@ -511,6 +520,13 @@ export const usePiStore = create<PiStoreState>((set, get) => ({
             }
             case "set_model": {
               set({ currentModel: record.data });
+              if (record.id) {
+                const resolver = pendingModelResolvers.get(record.id);
+                if (resolver) {
+                  pendingModelResolvers.delete(record.id);
+                  resolver(true);
+                }
+              }
               sendQuiet({ id: nextReqId("stats"), type: "get_session_stats" });
               break;
             }
@@ -1160,15 +1176,49 @@ export const usePiStore = create<PiStoreState>((set, get) => ({
     });
   },
 
-  selectModel: async (provider: string, modelId: string) => {
+  selectModel: async (provider: string, modelId: string): Promise<boolean> => {
+    if (!activeTransport) return false;
+    const reqId = nextReqId("model");
+
+    return new Promise<boolean>((resolve) => {
+      const timeoutId = window.setTimeout(() => {
+        if (pendingModelResolvers.delete(reqId)) {
+          resolve(false);
+        }
+      }, 10_000);
+
+      pendingModelResolvers.set(reqId, (ok) => {
+        clearTimeout(timeoutId);
+        resolve(ok);
+      });
+
+      void activeTransport!
+        .send({
+          id: reqId,
+          type: "set_model",
+          provider,
+          modelId,
+        })
+        .catch((err) => {
+          if (pendingModelResolvers.delete(reqId)) {
+            clearTimeout(timeoutId);
+            const msg = err instanceof Error ? err.message : String(err);
+            set({ rpcError: msg });
+            resolve(false);
+          }
+        });
+    });
+  },
+
+  setThinkingLevel: async (level: ThinkingLevel) => {
     if (!activeTransport) return;
     try {
       await activeTransport.send({
-        id: nextReqId("model"),
-        type: "set_model",
-        provider,
-        modelId,
+        id: nextReqId("think"),
+        type: "set_thinking_level",
+        level,
       });
+      set({ thinkingLevel: level });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       set({ rpcError: msg });

@@ -12,6 +12,7 @@ import type {
   PlanStepStatus,
   WorkflowPauseReason,
   WorkflowPhase,
+  WorkflowReviewLogEvent,
 } from "../../workflow/types";
 
 const WORKFLOW_GUIDE = [
@@ -105,6 +106,33 @@ function pauseReasonLabel(reason: WorkflowPauseReason): string {
   }
 }
 
+function reviewLogEventLabel(event: WorkflowReviewLogEvent): string {
+  switch (event) {
+    case "review_pass":
+      return "REVIEW PASS";
+    case "review_fail":
+      return "REVIEW FAIL";
+    case "verify_fail":
+      return "VERIFY FAIL";
+    case "auto_commit":
+      return "AUTO COMMIT";
+    case "manual_override":
+      return "FORCE PASS";
+    case "skipped":
+      return "SKIPPED";
+  }
+}
+
+function formatLogTime(iso: string): string {
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  } catch {
+    return iso;
+  }
+}
+
 export function PlanWorkflowPanel() {
   const { isVogue, isSynthwave } = useTheme();
   const setSecondarySidebarOpen = useLayoutStore((s) => s.setSecondarySidebarOpen);
@@ -123,6 +151,10 @@ export function PlanWorkflowPanel() {
   const activeMaxAttempts = useWorkflowStore((s) => s.activeMaxAttempts);
   const maxRetries = useWorkflowStore((s) => s.maxRetries);
   const autoRetryEnabled = useWorkflowStore((s) => s.autoRetryEnabled);
+  const autoCommitEnabled = useWorkflowStore((s) => s.autoCommitEnabled);
+  const executors = useWorkflowStore((s) => s.executors);
+  const defaultExecutorId = useWorkflowStore((s) => s.defaultExecutorId);
+  const reviewLog = useWorkflowStore((s) => s.reviewLog);
   const runAllActive = useWorkflowStore((s) => s.runAllActive);
   const pausedState = useWorkflowStore((s) => s.pausedState);
   const claudePathInfo = useWorkflowStore((s) => s.claudePathInfo);
@@ -135,6 +167,9 @@ export function PlanWorkflowPanel() {
   const setGoalInput = useWorkflowStore((s) => s.setGoalInput);
   const setMaxRetries = useWorkflowStore((s) => s.setMaxRetries);
   const setAutoRetryEnabled = useWorkflowStore((s) => s.setAutoRetryEnabled);
+  const setAutoCommitEnabled = useWorkflowStore((s) => s.setAutoCommitEnabled);
+  const setStepExecutor = useWorkflowStore((s) => s.setStepExecutor);
+  const clearReviewLog = useWorkflowStore((s) => s.clearReviewLog);
   const setMockVerifyOutcome = useWorkflowStore((s) => s.setMockVerifyOutcome);
   const setMockReviewOutcome = useWorkflowStore((s) => s.setMockReviewOutcome);
   const clearError = useWorkflowStore((s) => s.clearError);
@@ -155,7 +190,7 @@ export function PlanWorkflowPanel() {
   const cancelActiveOperation = useWorkflowStore((s) => s.cancelActiveOperation);
   const clearPlan = useWorkflowStore((s) => s.clearPlan);
 
-  const [viewMode, setViewMode] = useState<"steps" | "markdown">("steps");
+  const [viewMode, setViewMode] = useState<"steps" | "markdown" | "log">("steps");
   const [draftMarkdown, setDraftMarkdown] = useState(planMarkdown);
   const [markdownError, setMarkdownError] = useState<string | null>(null);
   const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({});
@@ -232,6 +267,8 @@ export function PlanWorkflowPanel() {
   const skippedCount = progress?.skipped ?? 0;
   const remainingCount = progress?.remaining ?? 0;
   const totalCount = progress?.total ?? 0;
+  const defaultExecutor =
+    executors.find((e) => e.id === defaultExecutorId) ?? executors[0] ?? null;
 
   // Theme-derived structural styling using strictly semantic tokens
   const asideBg = isSynthwave
@@ -767,6 +804,21 @@ export function PlanWorkflowPanel() {
                   >
                     EDIT PLAN.MD
                   </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={viewMode === "log"}
+                    onClick={() => setViewMode("log")}
+                    className={`px-2 py-1 rounded-control border theme-label theme-interactive ${
+                      viewMode === "log"
+                        ? isSynthwave
+                          ? "border-status-success text-status-success bg-surface-raised"
+                          : "border-ink bg-ink text-accent-ink"
+                        : "border-rule bg-surface text-ink-muted hover:text-ink"
+                    }`}
+                  >
+                    LOG ({reviewLog.length})
+                  </button>
                 </div>
 
                 <button
@@ -779,54 +831,85 @@ export function PlanWorkflowPanel() {
                 </button>
               </div>
 
-              {/* Auto-Retry Policy Controls */}
-              <div className="flex items-center justify-between gap-2 pt-2 border-t border-rule flex-wrap">
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={autoRetryEnabled}
-                  disabled={isBusy}
-                  onClick={() => setAutoRetryEnabled(!autoRetryEnabled)}
-                  className={`px-2 py-0.5 rounded-control border theme-label theme-interactive disabled:opacity-50 ${
-                    autoRetryEnabled
-                      ? isSynthwave
-                        ? "border-status-success text-status-success bg-surface-raised"
-                        : "border-ink bg-ink text-accent-ink"
-                      : "border-rule bg-surface text-ink-muted hover:text-ink"
-                  }`}
-                  title="Automatically return failed verify or Claude review feedback to Pi"
-                >
-                  AUTO-RETRY: {autoRetryEnabled ? "ON" : "OFF"}
-                </button>
+              {/* Auto-Retry, Auto-Commit & Executor Policy Controls */}
+              <div className="flex flex-col gap-2 pt-2 border-t border-rule">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={autoRetryEnabled}
+                    disabled={isBusy}
+                    onClick={() => setAutoRetryEnabled(!autoRetryEnabled)}
+                    className={`px-2 py-0.5 rounded-control border theme-label theme-interactive disabled:opacity-50 ${
+                      autoRetryEnabled
+                        ? isSynthwave
+                          ? "border-status-success text-status-success bg-surface-raised"
+                          : "border-ink bg-ink text-accent-ink"
+                        : "border-rule bg-surface text-ink-muted hover:text-ink"
+                    }`}
+                    title="Automatically return failed verify or Claude review feedback to Pi"
+                  >
+                    AUTO-RETRY: {autoRetryEnabled ? "ON" : "OFF"}
+                  </button>
 
-                <div className="flex items-center gap-1.5">
-                  <span className="theme-label text-ink-muted">MAX RETRIES</span>
-                  <div className="inline-flex items-center border border-rule-strong rounded-control overflow-hidden">
-                    <button
-                      type="button"
-                      aria-label="Decrease max retries"
-                      disabled={isBusy || !autoRetryEnabled || maxRetries <= MIN_MAX_RETRIES}
-                      onClick={() => setMaxRetries(maxRetries - 1)}
-                      className="px-2 py-0.5 bg-surface text-ink font-mono text-caption enabled:hover:bg-ink enabled:hover:text-accent-ink disabled:text-ink-muted disabled:cursor-not-allowed theme-interactive"
-                    >
-                      −
-                    </button>
-                    <span
-                      aria-live="polite"
-                      className="px-2 py-0.5 bg-surface-subtle font-mono text-caption text-ink border-x border-rule"
-                    >
-                      {maxRetries}
-                    </span>
-                    <button
-                      type="button"
-                      aria-label="Increase max retries"
-                      disabled={isBusy || !autoRetryEnabled || maxRetries >= MAX_MAX_RETRIES}
-                      onClick={() => setMaxRetries(maxRetries + 1)}
-                      className="px-2 py-0.5 bg-surface text-ink font-mono text-caption enabled:hover:bg-ink enabled:hover:text-accent-ink disabled:text-ink-muted disabled:cursor-not-allowed theme-interactive"
-                    >
-                      +
-                    </button>
+                  <div className="flex items-center gap-1.5">
+                    <span className="theme-label text-ink-muted">MAX RETRIES</span>
+                    <div className="inline-flex items-center border border-rule-strong rounded-control overflow-hidden">
+                      <button
+                        type="button"
+                        aria-label="Decrease max retries"
+                        disabled={isBusy || !autoRetryEnabled || maxRetries <= MIN_MAX_RETRIES}
+                        onClick={() => setMaxRetries(maxRetries - 1)}
+                        className="px-2 py-0.5 bg-surface text-ink font-mono text-caption enabled:hover:bg-ink enabled:hover:text-accent-ink disabled:text-ink-muted disabled:cursor-not-allowed theme-interactive"
+                      >
+                        −
+                      </button>
+                      <span
+                        aria-live="polite"
+                        className="px-2 py-0.5 bg-surface-subtle font-mono text-caption text-ink border-x border-rule"
+                      >
+                        {maxRetries}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Increase max retries"
+                        disabled={isBusy || !autoRetryEnabled || maxRetries >= MAX_MAX_RETRIES}
+                        onClick={() => setMaxRetries(maxRetries + 1)}
+                        className="px-2 py-0.5 bg-surface text-ink font-mono text-caption enabled:hover:bg-ink enabled:hover:text-accent-ink disabled:text-ink-muted disabled:cursor-not-allowed theme-interactive"
+                      >
+                        +
+                      </button>
+                    </div>
                   </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={autoCommitEnabled}
+                    disabled={isBusy}
+                    onClick={() => setAutoCommitEnabled(!autoCommitEnabled)}
+                    className={`px-2 py-0.5 rounded-control border theme-label theme-interactive disabled:opacity-50 ${
+                      autoCommitEnabled
+                        ? isSynthwave
+                          ? "border-status-success text-status-success bg-surface-raised"
+                          : "border-ink bg-ink text-accent-ink"
+                        : "border-rule bg-surface text-ink-muted hover:text-ink"
+                    }`}
+                    title="Automatically run git commit after a step passes verify and Claude review"
+                  >
+                    AUTO-COMMIT: {autoCommitEnabled ? "ON" : "OFF"}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setSettingsOpen(true)}
+                    className="px-2 py-0.5 rounded-control border border-rule bg-surface text-ink-muted hover:text-ink hover:border-ink theme-label theme-interactive"
+                    title="Manage Workflow Executors in Settings (⌘,)"
+                  >
+                    EXECUTORS ({executors.length})
+                  </button>
                 </div>
               </div>
 
@@ -890,7 +973,7 @@ export function PlanWorkflowPanel() {
               </div>
             </div>
 
-            {/* Raw PLAN.md Editor Mode */}
+            {/* Raw PLAN.md Editor Mode / Review Log Mode / Structured Step List */}
             {viewMode === "markdown" ? (
               <div className={`${cardClass} flex flex-col gap-2.5`}>
                 <div className="flex items-center justify-between gap-2">
@@ -937,6 +1020,89 @@ export function PlanWorkflowPanel() {
                     REVERT
                   </button>
                 </div>
+              </div>
+            ) : viewMode === "log" ? (
+              <div className={`${cardClass} flex flex-col gap-2.5`}>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="theme-label text-ink-muted">REVIEW & EXECUTION LOG</span>
+                  {reviewLog.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void clearReviewLog()}
+                      className={secondaryBtnClass}
+                    >
+                      CLEAR LOG
+                    </button>
+                  )}
+                </div>
+
+                {reviewLog.length === 0 ? (
+                  <p className="text-caption text-ink-muted m-0 leading-relaxed">
+                    No review or verification log entries yet. Run a step to record executor model,
+                    retries, verdicts, and auto-commits.
+                  </p>
+                ) : (
+                  <div className="flex flex-col gap-2">
+                    {reviewLog.map((entry) => {
+                      const isFail =
+                        entry.event === "review_fail" || entry.event === "verify_fail";
+                      const isPass =
+                        entry.event === "review_pass" ||
+                        entry.event === "auto_commit" ||
+                        entry.event === "manual_override";
+                      return (
+                        <div
+                          key={entry.id}
+                          className={`${subtleCardClass} flex flex-col gap-1.5 ${
+                            isFail
+                              ? "border-status-error"
+                              : isPass && isSynthwave
+                                ? "border-status-success"
+                                : ""
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="font-mono text-label text-ink shrink-0">
+                                {entry.stepId}
+                              </span>
+                              <span
+                                className={`theme-label px-1.5 py-0.5 rounded-control border shrink-0 ${
+                                  isFail
+                                    ? "border-status-error bg-status-error text-status-error-ink"
+                                    : isPass
+                                      ? isSynthwave
+                                        ? "border-status-success text-status-success bg-surface"
+                                        : "border-rule bg-status-success text-status-success-ink"
+                                      : "border-rule bg-surface text-ink-muted"
+                                }`}
+                              >
+                                {reviewLogEventLabel(entry.event)}
+                              </span>
+                            </div>
+                            <span className="font-mono text-[10px] text-ink-muted shrink-0">
+                              {formatLogTime(entry.timestamp)}
+                            </span>
+                          </div>
+
+                          <div className="font-mono text-[11px] text-ink-soft flex items-center gap-2 flex-wrap">
+                            <span>model: {entry.executorModel}</span>
+                            <span>
+                              · retries: {entry.retries} (try #{entry.attempt})
+                            </span>
+                            <span>· by: {entry.reviewer}</span>
+                            {entry.commitHash && <span>· sha: {entry.commitHash}</span>}
+                          </div>
+
+                          <p className="text-caption text-ink m-0 leading-snug whitespace-pre-wrap">
+                            {entry.summary}
+                          </p>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             ) : (
               /* Structured Step List */
@@ -985,6 +1151,14 @@ export function PlanWorkflowPanel() {
                                   ×{step.attempts}
                                 </span>
                               )}
+                              {step.commitHash && (
+                                <span
+                                  className="font-mono text-[10px] px-1 border border-rule bg-surface-subtle text-ink"
+                                  title={`Auto-committed ${step.commitHash}`}
+                                >
+                                  {step.commitHash}
+                                </span>
+                              )}
                               <span className="text-caption font-medium text-ink group-hover:text-accent theme-interactive break-words">
                                 {step.title}
                               </span>
@@ -1009,6 +1183,41 @@ export function PlanWorkflowPanel() {
                               {step.description}
                             </p>
                           )}
+
+                          {/* Per-Step Executor Selector */}
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <label
+                              htmlFor={`step-executor-${step.id}`}
+                              className="theme-label text-ink-muted shrink-0"
+                            >
+                              EXECUTOR
+                            </label>
+                            <select
+                              id={`step-executor-${step.id}`}
+                              aria-label={`Executor for step ${step.id}`}
+                              disabled={isBusy}
+                              value={step.executor ?? ""}
+                              onChange={(e) =>
+                                void setStepExecutor(step.id, e.target.value || undefined)
+                              }
+                              className="flex-1 min-w-[160px] px-2 py-1 rounded-control border border-rule-strong bg-surface text-ink font-mono text-[11px] disabled:opacity-50 focus:border-ink focus-visible:outline-none"
+                            >
+                              <option value="">
+                                Default ({defaultExecutor ? defaultExecutor.label : "Active Pi Model"})
+                              </option>
+                              {executors.map((exec) => (
+                                <option key={exec.id} value={exec.id}>
+                                  {exec.label}
+                                  {exec.provider && exec.modelId
+                                    ? ` (${exec.provider}/${exec.modelId})`
+                                    : ""}
+                                </option>
+                              ))}
+                              {step.executor && !executors.some((e) => e.id === step.executor) && (
+                                <option value={step.executor}>Custom: {step.executor}</option>
+                              )}
+                            </select>
+                          </div>
 
                           {/* Target Files */}
                           {step.files.length > 0 && (
@@ -1170,6 +1379,25 @@ export function PlanWorkflowPanel() {
                                   {step.review.reviewer}
                                 </span>
                               </div>
+
+                              {(step.review.executorModel ||
+                                step.review.retries !== undefined ||
+                                step.commitHash) && (
+                                <div className="font-mono text-[11px] text-ink-muted flex items-center gap-2 flex-wrap">
+                                  {step.review.executorModel && (
+                                    <span>model: {step.review.executorModel}</span>
+                                  )}
+                                  {step.review.retries !== undefined && (
+                                    <span>
+                                      · retries: {step.review.retries}
+                                      {step.review.attempt !== undefined
+                                        ? ` (try #${step.review.attempt})`
+                                        : ""}
+                                    </span>
+                                  )}
+                                  {step.commitHash && <span>· commit: {step.commitHash}</span>}
+                                </div>
+                              )}
 
                               <p className="text-caption text-ink m-0 leading-relaxed whitespace-pre-wrap">
                                 {step.review.summary}

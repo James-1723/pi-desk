@@ -293,3 +293,25 @@ test("buildStepExecutionPrompt embeds verify failure output, retry counter, and 
   assert.match(prompt, /Additional User Guidance/);
   assert.match(prompt, /Keep existing props backward-compatible/);
 });
+
+test("PLAN.md round-trip preserves commitHash and review executor/retry metadata", () => {
+  const plan = createSamplePlan();
+  plan.steps[0].executor = "lmstudio-gemma-4";
+  plan.steps[0].commitHash = "a1b2c3d";
+  plan.steps[0].review = {
+    ...plan.steps[0].review!,
+    executorId: "lmstudio-gemma-4",
+    executorModel: "lmstudio/google/gemma-4-12b-qat",
+    attempt: 2,
+    retries: 1,
+  };
+
+  const markdown = serializePlanToMarkdown(plan);
+  const parsed = parsePlanFromMarkdown(markdown);
+
+  assert.deepEqual(parsed, plan);
+  assert.equal(parsed.steps[0].commitHash, "a1b2c3d");
+  assert.equal(parsed.steps[0].review?.executorModel, "lmstudio/google/gemma-4-12b-qat");
+  assert.equal(parsed.steps[0].review?.retries, 1);
+  assert.equal(serializePlanToMarkdown(parsed), markdown);
+});
