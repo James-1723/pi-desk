@@ -19,6 +19,7 @@ import {
   mockClaudeGeneratePlan,
   mockClaudeReviewStep,
   mockGetStepDiff,
+  mockLocalReviewStep,
   mockRunVerifyCommand,
 } from "../workflow/mockClaude";
 import {
@@ -28,6 +29,7 @@ import {
   parsePlanFromMarkdown,
   serializePlanToMarkdown,
 } from "../workflow/planCodec";
+import { reconcileWorkspacePlan } from "../workflow/planResume";
 import {
   clampMaxRetries,
   DEFAULT_MAX_RETRIES,
@@ -36,6 +38,16 @@ import {
   shouldAutoRetry,
   summarizePlanProgress,
 } from "../workflow/retryPolicy";
+import {
+  clampLocalTemperature,
+  decideStepReviewMode,
+  DEFAULT_LOCAL_REVIEWER_ENDPOINT,
+  DEFAULT_LOCAL_REVIEWER_MODEL,
+  DEFAULT_LOCAL_REVIEWER_TEMPERATURE,
+  DEFAULT_REVIEW_POLICY,
+  normalizeLocalEndpoint,
+  normalizeReviewPolicy,
+} from "../workflow/reviewPolicy";
 import type {
   ClaudePathInfo,
   ClaudePlanPayload,
@@ -43,6 +55,7 @@ import type {
   MockOutcomeMode,
   PlanStep,
   PlanStepStatus,
+  ReviewPolicy,
   StepExecutionRetryContext,
   StepReviewResult,
   StepVerifyResult,
@@ -53,6 +66,7 @@ import type {
   WorkflowPlan,
   WorkflowPlanFileReadPayload,
   WorkflowPlanFileWritePayload,
+  WorkflowPlanResumeInfo,
   WorkflowReviewLogEntry,
   WorkflowReviewLogReadPayload,
   WorkflowStepDiffPayload,
@@ -68,10 +82,34 @@ const AUTO_RETRY_STORAGE_KEY = "luther_workflow_auto_retry";
 const EXECUTORS_STORAGE_KEY = "luther_workflow_executors";
 const DEFAULT_EXECUTOR_STORAGE_KEY = "luther_workflow_default_executor";
 const AUTO_COMMIT_STORAGE_KEY = "luther_workflow_auto_commit";
+const REVIEW_POLICY_STORAGE_KEY = "luther_workflow_review_policy";
+const LOCAL_ENDPOINT_STORAGE_KEY = "luther_workflow_local_endpoint";
+const LOCAL_MODEL_STORAGE_KEY = "luther_workflow_local_model";
+const LOCAL_TEMP_STORAGE_KEY = "luther_workflow_local_temperature";
 const STORE_EXECUTORS_KEY = "workflow_executors";
 const STORE_DEFAULT_EXECUTOR_KEY = "workflow_default_executor";
 const STORE_AUTO_COMMIT_KEY = "workflow_auto_commit";
+const STORE_REVIEW_POLICY_KEY = "workflow_review_policy";
+const STORE_LOCAL_ENDPOINT_KEY = "workflow_local_endpoint";
+const STORE_LOCAL_MODEL_KEY = "workflow_local_model";
+const STORE_LOCAL_TEMP_KEY = "workflow_local_temperature";
 const MAX_REVIEW_LOG_ENTRIES = 200;
+
+function mockPlanMdStorageKey(cwd: string): string {
+  return `luther_mock_plan_md::${cwd}`;
+}
+
+function mockPlanJsonStorageKey(cwd: string): string {
+  return `luther_mock_plan_json::${cwd}`;
+}
+
+function mockPlanMetaStorageKey(cwd: string): string {
+  return `luther_mock_plan_meta::${cwd}`;
+}
+
+function mockReviewLogStorageKey(cwd: string): string {
+  return `luther_mock_review_log::${cwd}`;
+}
 
 function loadInitialMaxRetries(): number {
   try {
@@ -121,6 +159,41 @@ function loadInitialAutoCommit(): boolean {
   }
 }
 
+function loadInitialReviewPolicy(): ReviewPolicy {
+  try {
+    return normalizeReviewPolicy(window.localStorage.getItem(REVIEW_POLICY_STORAGE_KEY));
+  } catch {
+    return DEFAULT_REVIEW_POLICY;
+  }
+}
+
+function loadInitialLocalEndpoint(): string {
+  try {
+    return normalizeLocalEndpoint(window.localStorage.getItem(LOCAL_ENDPOINT_STORAGE_KEY));
+  } catch {
+    return DEFAULT_LOCAL_REVIEWER_ENDPOINT;
+  }
+}
+
+function loadInitialLocalModel(): string {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_MODEL_STORAGE_KEY)?.trim();
+    return raw || DEFAULT_LOCAL_REVIEWER_MODEL;
+  } catch {
+    return DEFAULT_LOCAL_REVIEWER_MODEL;
+  }
+}
+
+function loadInitialLocalTemperature(): number {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_TEMP_STORAGE_KEY);
+    if (raw === null) return DEFAULT_LOCAL_REVIEWER_TEMPERATURE;
+    return clampLocalTemperature(Number.parseFloat(raw));
+  } catch {
+    return DEFAULT_LOCAL_REVIEWER_TEMPERATURE;
+  }
+}
+
 async function persistWorkflowSetting(key: string, value: unknown): Promise<void> {
   if (!isTauriRuntime()) return;
   try {
@@ -141,6 +214,12 @@ async function persistReviewLogFile(
   if (isTauriRuntime()) {
     try {
       await invoke<string>("workflow_write_review_log", { cwd, logJson: serialized });
+    } catch {
+      // Non-fatal
+    }
+  } else {
+    try {
+      window.localStorage.setItem(mockReviewLogStorageKey(cwd), serialized);
     } catch {
       // Non-fatal
     }
@@ -198,16 +277,22 @@ interface WorkflowStoreState {
   maxRetries: number;
   autoRetryEnabled: boolean;
   autoCommitEnabled: boolean;
+  reviewPolicy: ReviewPolicy;
+  localReviewerEndpoint: string;
+  localReviewerModel: string;
+  localReviewerTemperature: number;
   executors: WorkflowExecutorProfile[];
   defaultExecutorId: string;
   reviewLog: WorkflowReviewLogEntry[];
   runAllActive: boolean;
   pausedState: WorkflowPausedState | null;
+  resumedInfo: WorkflowPlanResumeInfo | null;
   claudePathInfo: ClaudePathInfo | null;
   error: string | null;
   statusNote: string | null;
   mockVerifyOutcome: MockOutcomeMode;
   mockReviewOutcome: MockOutcomeMode;
+  mockLocalReviewOutcome: MockOutcomeMode;
 
   syncWorkspace: (cwd: string) => Promise<void>;
   refreshClaudePath: () => Promise<void>;
@@ -216,6 +301,11 @@ interface WorkflowStoreState {
   setMaxRetries: (maxRetries: number) => void;
   setAutoRetryEnabled: (enabled: boolean) => void;
   setAutoCommitEnabled: (enabled: boolean) => void;
+  setReviewPolicy: (policy: ReviewPolicy) => void;
+  setLocalReviewerEndpoint: (endpoint: string) => void;
+  setLocalReviewerModel: (model: string) => void;
+  setLocalReviewerTemperature: (temperature: number) => void;
+  resetLocalReviewerConfig: () => void;
   setDefaultExecutorId: (executorId: string) => void;
   addExecutor: (
     input: Omit<WorkflowExecutorProfile, "id" | "builtIn"> & { id?: string }
@@ -227,9 +317,12 @@ interface WorkflowStoreState {
   removeExecutor: (id: string) => void;
   resetDefaultExecutors: () => void;
   setStepExecutor: (stepId: string, executorId: string | undefined) => Promise<void>;
+  setStepCore: (stepId: string, core: boolean | undefined) => Promise<void>;
   clearReviewLog: () => Promise<void>;
+  dismissResumedInfo: () => void;
   setMockVerifyOutcome: (outcome: MockOutcomeMode) => void;
   setMockReviewOutcome: (outcome: MockOutcomeMode) => void;
+  setMockLocalReviewOutcome: (outcome: MockOutcomeMode) => void;
   clearError: () => void;
 
   generatePlan: (goalOverride?: string) => Promise<void>;
@@ -257,6 +350,7 @@ interface WorkflowStoreState {
 let activeMockAbortController: AbortController | null = null;
 let activePiWaitCancel: (() => void) | null = null;
 let workflowCancelRequested = false;
+let userClearedWorkspaceCwd: string | null = null;
 
 function formatError(err: unknown): string {
   if (typeof err === "object" && err && "message" in err) {
@@ -318,8 +412,19 @@ async function persistPlanFiles(
     return { markdown, planMdPath: written.planMdPath };
   }
 
-  // Browser Mock mode: sync into virtual mock workspace so Explorer & Shiki preview stay live
+  // Browser Mock mode: sync into virtual mock workspace + localStorage so reload auto-resumes
   upsertMockWorkspaceFile("PLAN.md", markdown, "M");
+  try {
+    const nowMs = Date.now();
+    window.localStorage.setItem(mockPlanMdStorageKey(cwd), markdown);
+    window.localStorage.setItem(mockPlanJsonStorageKey(cwd), planJson);
+    window.localStorage.setItem(
+      mockPlanMetaStorageKey(cwd),
+      JSON.stringify({ mdModifiedMs: nowMs, jsonModifiedMs: nowMs })
+    );
+  } catch {
+    // Non-fatal
+  }
   const planMdPath = joinWorkspacePath(cwd, "PLAN.md");
   const explorer = useExplorerStore.getState();
   await explorer.refresh();
@@ -425,16 +530,22 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
   maxRetries: loadInitialMaxRetries(),
   autoRetryEnabled: loadInitialAutoRetry(),
   autoCommitEnabled: loadInitialAutoCommit(),
+  reviewPolicy: loadInitialReviewPolicy(),
+  localReviewerEndpoint: loadInitialLocalEndpoint(),
+  localReviewerModel: loadInitialLocalModel(),
+  localReviewerTemperature: loadInitialLocalTemperature(),
   executors: INITIAL_EXECUTORS,
   defaultExecutorId: loadInitialDefaultExecutorId(INITIAL_EXECUTORS),
   reviewLog: [],
   runAllActive: false,
   pausedState: null,
+  resumedInfo: null,
   claudePathInfo: null,
   error: null,
   statusNote: null,
   mockVerifyOutcome: "pass",
   mockReviewOutcome: "pass",
+  mockLocalReviewOutcome: "pass",
 
   syncWorkspace: async (cwd: string) => {
     const trimmed = cwd.trim();
@@ -448,6 +559,10 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
         const savedExecutors = await store.get<unknown>(STORE_EXECUTORS_KEY);
         const savedDefaultExec = await store.get<string>(STORE_DEFAULT_EXECUTOR_KEY);
         const savedAutoCommit = await store.get<boolean>(STORE_AUTO_COMMIT_KEY);
+        const savedReviewPolicy = await store.get<unknown>(STORE_REVIEW_POLICY_KEY);
+        const savedLocalEndpoint = await store.get<string>(STORE_LOCAL_ENDPOINT_KEY);
+        const savedLocalModel = await store.get<string>(STORE_LOCAL_MODEL_KEY);
+        const savedLocalTemp = await store.get<number>(STORE_LOCAL_TEMP_KEY);
 
         const nextExecutors = savedExecutors
           ? normalizeExecutorList(savedExecutors)
@@ -459,11 +574,30 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
             : get().defaultExecutorId;
         const nextAutoCommit =
           typeof savedAutoCommit === "boolean" ? savedAutoCommit : get().autoCommitEnabled;
+        const nextPolicy = savedReviewPolicy
+          ? normalizeReviewPolicy(savedReviewPolicy)
+          : get().reviewPolicy;
+        const nextLocalEndpoint =
+          typeof savedLocalEndpoint === "string" && savedLocalEndpoint.trim()
+            ? normalizeLocalEndpoint(savedLocalEndpoint)
+            : get().localReviewerEndpoint;
+        const nextLocalModel =
+          typeof savedLocalModel === "string" && savedLocalModel.trim()
+            ? savedLocalModel.trim()
+            : get().localReviewerModel;
+        const nextLocalTemp =
+          typeof savedLocalTemp === "number" && Number.isFinite(savedLocalTemp)
+            ? clampLocalTemperature(savedLocalTemp)
+            : get().localReviewerTemperature;
 
         set({
           executors: nextExecutors,
           defaultExecutorId: nextDefault,
           autoCommitEnabled: nextAutoCommit,
+          reviewPolicy: nextPolicy,
+          localReviewerEndpoint: nextLocalEndpoint,
+          localReviewerModel: nextLocalModel,
+          localReviewerTemperature: nextLocalTemp,
         });
       } catch {
         // Non-fatal
@@ -471,6 +605,7 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
     }
 
     if (cwdChanged) {
+      userClearedWorkspaceCwd = null;
       workflowCancelRequested = true;
       if (activeMockAbortController) {
         activeMockAbortController.abort();
@@ -493,6 +628,7 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
         reviewLog: [],
         runAllActive: false,
         pausedState: null,
+        resumedInfo: null,
         error: null,
         statusNote: null,
       });
@@ -500,17 +636,27 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
 
     await get().refreshClaudePath();
 
+    // Load persisted review log & inspect PLAN.md + .pi-plan/plan.json for startup auto-resume
+    let planMdContent: string | null = null;
+    let planJsonContent: string | null = null;
+    let planMdModifiedMs: number | null = null;
+    let planJsonModifiedMs: number | null = null;
+    let detectedPath = joinWorkspacePath(trimmed, "PLAN.md");
+    let hasAnyPlanFile = false;
+
     if (isTauriRuntime()) {
       try {
         const res = await invoke<WorkflowPlanFileReadPayload>("workflow_read_plan", {
           cwd: trimmed,
         });
-        set({
-          existingPlanDetected: res.exists,
-          planFilePath: res.exists ? res.path : null,
-        });
+        planMdContent = res.content;
+        planJsonContent = res.planJsonContent ?? null;
+        planMdModifiedMs = res.planMdModifiedMs ?? null;
+        planJsonModifiedMs = res.planJsonModifiedMs ?? null;
+        detectedPath = res.path || detectedPath;
+        hasAnyPlanFile = Boolean(res.exists || res.planJsonExists);
       } catch {
-        set({ existingPlanDetected: false });
+        hasAnyPlanFile = false;
       }
       try {
         const logRes = await invoke<WorkflowReviewLogReadPayload>("workflow_read_review_log", {
@@ -523,11 +669,99 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
         // Non-fatal
       }
     } else {
-      const mockPlan = getMockWorkspaceFileContent("PLAN.md");
-      set({
-        existingPlanDetected: Boolean(mockPlan),
-        planFilePath: mockPlan ? joinWorkspacePath(trimmed, "PLAN.md") : null,
+      const virtualMd = getMockWorkspaceFileContent("PLAN.md");
+      let storedMd: string | null = null;
+      let storedJson: string | null = null;
+      try {
+        storedMd = window.localStorage.getItem(mockPlanMdStorageKey(trimmed));
+        storedJson = window.localStorage.getItem(mockPlanJsonStorageKey(trimmed));
+        const rawMeta = window.localStorage.getItem(mockPlanMetaStorageKey(trimmed));
+        if (rawMeta) {
+          const parsedMeta = JSON.parse(rawMeta) as {
+            mdModifiedMs?: number;
+            jsonModifiedMs?: number;
+          };
+          planMdModifiedMs =
+            typeof parsedMeta.mdModifiedMs === "number" ? parsedMeta.mdModifiedMs : null;
+          planJsonModifiedMs =
+            typeof parsedMeta.jsonModifiedMs === "number" ? parsedMeta.jsonModifiedMs : null;
+        }
+        const storedLog = window.localStorage.getItem(mockReviewLogStorageKey(trimmed));
+        if (storedLog && get().reviewLog.length === 0) {
+          set({ reviewLog: parseReviewLogJson(storedLog) });
+        }
+      } catch {
+        // Non-fatal
+      }
+      planMdContent = virtualMd ?? storedMd;
+      planJsonContent = storedJson;
+      hasAnyPlanFile = Boolean(
+        (planMdContent && planMdContent.trim()) || (planJsonContent && planJsonContent.trim())
+      );
+    }
+
+    set({
+      existingPlanDetected: hasAnyPlanFile,
+      planFilePath: hasAnyPlanFile ? detectedPath : null,
+    });
+
+    // Auto-restore progress from PLAN.md / .pi-plan/plan.json when no plan is loaded yet
+    if (hasAnyPlanFile && !get().plan && userClearedWorkspaceCwd !== trimmed) {
+      const reconciled = reconcileWorkspacePlan({
+        planMdContent,
+        planJsonContent,
+        planMdModifiedMs,
+        planJsonModifiedMs,
       });
+
+      if (reconciled) {
+        const canonicalMd = serializePlanToMarkdown(reconciled.plan);
+        let finalPath = detectedPath;
+
+        if (reconciled.needsPersist) {
+          try {
+            const persisted = await persistPlanFiles(trimmed, reconciled.plan);
+            finalPath = persisted.planMdPath;
+          } catch {
+            // Non-fatal: still display restored plan in memory
+          }
+        } else if (!isTauriRuntime()) {
+          upsertMockWorkspaceFile("PLAN.md", canonicalMd, "M");
+          void useExplorerStore.getState().refresh();
+        }
+
+        const progress = summarizePlanProgress(reconciled.plan.steps);
+        const sourceLabel =
+          reconciled.source === "plan_json"
+            ? ".pi-plan/plan.json"
+            : reconciled.source === "synced"
+              ? "PLAN.md + .pi-plan/plan.json"
+              : "PLAN.md";
+        const interruptedSuffix =
+          reconciled.interruptedStepIds.length > 0
+            ? ` · reset interrupted ${reconciled.interruptedStepIds.join(", ")}`
+            : "";
+
+        set({
+          plan: reconciled.plan,
+          planMarkdown: canonicalMd,
+          planFilePath: finalPath,
+          goalInput: reconciled.plan.goal || get().goalInput,
+          existingPlanDetected: true,
+          phase: derivePhaseFromPlan(reconciled.plan),
+          runAllActive: false,
+          pausedState: null,
+          resumedInfo: {
+            source: reconciled.source,
+            restoredAt: new Date().toISOString(),
+            interruptedStepIds: reconciled.interruptedStepIds,
+            ...(reconciled.warning ? { warning: reconciled.warning } : {}),
+            nextStepId: reconciled.nextStepId,
+          },
+          error: null,
+          statusNote: `Restored from ${sourceLabel} (${progress.passed}/${progress.total} passed${interruptedSuffix}).`,
+        });
+      }
     }
   },
 
@@ -586,6 +820,66 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
     }
     void persistWorkflowSetting(STORE_AUTO_COMMIT_KEY, enabled);
     set({ autoCommitEnabled: enabled });
+  },
+  setReviewPolicy: (policy: ReviewPolicy) => {
+    const normalized = normalizeReviewPolicy(policy);
+    try {
+      window.localStorage.setItem(REVIEW_POLICY_STORAGE_KEY, normalized);
+    } catch {
+      // Non-fatal
+    }
+    void persistWorkflowSetting(STORE_REVIEW_POLICY_KEY, normalized);
+    set({ reviewPolicy: normalized });
+  },
+  setLocalReviewerEndpoint: (endpoint: string) => {
+    const normalized = normalizeLocalEndpoint(endpoint);
+    try {
+      window.localStorage.setItem(LOCAL_ENDPOINT_STORAGE_KEY, normalized);
+    } catch {
+      // Non-fatal
+    }
+    void persistWorkflowSetting(STORE_LOCAL_ENDPOINT_KEY, normalized);
+    set({ localReviewerEndpoint: normalized });
+  },
+  setLocalReviewerModel: (model: string) => {
+    const normalized = model.trim() || DEFAULT_LOCAL_REVIEWER_MODEL;
+    try {
+      window.localStorage.setItem(LOCAL_MODEL_STORAGE_KEY, normalized);
+    } catch {
+      // Non-fatal
+    }
+    void persistWorkflowSetting(STORE_LOCAL_MODEL_KEY, normalized);
+    set({ localReviewerModel: normalized });
+  },
+  setLocalReviewerTemperature: (temperature: number) => {
+    const clamped = clampLocalTemperature(temperature);
+    try {
+      window.localStorage.setItem(LOCAL_TEMP_STORAGE_KEY, String(clamped));
+    } catch {
+      // Non-fatal
+    }
+    void persistWorkflowSetting(STORE_LOCAL_TEMP_KEY, clamped);
+    set({ localReviewerTemperature: clamped });
+  },
+  resetLocalReviewerConfig: () => {
+    try {
+      window.localStorage.setItem(LOCAL_ENDPOINT_STORAGE_KEY, DEFAULT_LOCAL_REVIEWER_ENDPOINT);
+      window.localStorage.setItem(LOCAL_MODEL_STORAGE_KEY, DEFAULT_LOCAL_REVIEWER_MODEL);
+      window.localStorage.setItem(
+        LOCAL_TEMP_STORAGE_KEY,
+        String(DEFAULT_LOCAL_REVIEWER_TEMPERATURE)
+      );
+    } catch {
+      // Non-fatal
+    }
+    void persistWorkflowSetting(STORE_LOCAL_ENDPOINT_KEY, DEFAULT_LOCAL_REVIEWER_ENDPOINT);
+    void persistWorkflowSetting(STORE_LOCAL_MODEL_KEY, DEFAULT_LOCAL_REVIEWER_MODEL);
+    void persistWorkflowSetting(STORE_LOCAL_TEMP_KEY, DEFAULT_LOCAL_REVIEWER_TEMPERATURE);
+    set({
+      localReviewerEndpoint: DEFAULT_LOCAL_REVIEWER_ENDPOINT,
+      localReviewerModel: DEFAULT_LOCAL_REVIEWER_MODEL,
+      localReviewerTemperature: DEFAULT_LOCAL_REVIEWER_TEMPERATURE,
+    });
   },
   setDefaultExecutorId: (executorId: string) => {
     const valid = get().executors.some((e) => e.id === executorId)
@@ -708,13 +1002,48 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
       set({ error: `Failed to update step executor: ${formatError(err)}` });
     }
   },
+  setStepCore: async (stepId: string, core: boolean | undefined) => {
+    const { plan, cwd, phase } = get();
+    if (!plan || isBusyPhase(phase)) return;
+    const activeCwd = cwd || usePiStore.getState().cwd;
+
+    const updatedPlan: WorkflowPlan = {
+      ...plan,
+      updatedAt: new Date().toISOString(),
+      steps: plan.steps.map((s) => {
+        if (s.id !== stepId) return s;
+        const copy: PlanStep = { ...s };
+        if (typeof core === "boolean") {
+          copy.core = core;
+        } else {
+          delete copy.core;
+        }
+        return copy;
+      }),
+    };
+
+    try {
+      const { markdown, planMdPath } = await persistPlanFiles(activeCwd, updatedPlan);
+      set({
+        plan: updatedPlan,
+        planMarkdown: markdown,
+        planFilePath: planMdPath,
+        error: null,
+      });
+    } catch (err) {
+      set({ error: `Failed to update step core flag: ${formatError(err)}` });
+    }
+  },
   clearReviewLog: async () => {
     const activeCwd = get().cwd || usePiStore.getState().cwd;
     set({ reviewLog: [] });
     await persistReviewLogFile(activeCwd, []);
   },
+  dismissResumedInfo: () => set({ resumedInfo: null }),
   setMockVerifyOutcome: (outcome: MockOutcomeMode) => set({ mockVerifyOutcome: outcome }),
   setMockReviewOutcome: (outcome: MockOutcomeMode) => set({ mockReviewOutcome: outcome }),
+  setMockLocalReviewOutcome: (outcome: MockOutcomeMode) =>
+    set({ mockLocalReviewOutcome: outcome }),
   clearError: () => set({ error: null }),
 
   generatePlan: async (goalOverride?: string) => {
@@ -735,6 +1064,7 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
     }
 
     workflowCancelRequested = false;
+    userClearedWorkspaceCwd = null;
     set({
       cwd,
       goalInput: goal,
@@ -744,6 +1074,7 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
       activeMaxAttempts: 0,
       runAllActive: false,
       pausedState: null,
+      resumedInfo: null,
       error: null,
       statusNote: isTauriRuntime()
         ? "Running `claude -p` to generate structured PLAN.md…"
@@ -796,39 +1127,98 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
     const cwd = get().cwd || usePiStore.getState().cwd;
     if (!cwd) return;
 
+    userClearedWorkspaceCwd = null;
+
     try {
-      let content: string | null = null;
+      let planMdContent: string | null = null;
+      let planJsonContent: string | null = null;
+      let planMdModifiedMs: number | null = null;
+      let planJsonModifiedMs: number | null = null;
       let filePath = joinWorkspacePath(cwd, "PLAN.md");
 
       if (isTauriRuntime()) {
         const res = await invoke<WorkflowPlanFileReadPayload>("workflow_read_plan", { cwd });
-        content = res.content;
-        filePath = res.path;
+        planMdContent = res.content;
+        planJsonContent = res.planJsonContent ?? null;
+        planMdModifiedMs = res.planMdModifiedMs ?? null;
+        planJsonModifiedMs = res.planJsonModifiedMs ?? null;
+        filePath = res.path || filePath;
       } else {
-        content = getMockWorkspaceFileContent("PLAN.md");
+        planMdContent = getMockWorkspaceFileContent("PLAN.md");
+        try {
+          if (!planMdContent) {
+            planMdContent = window.localStorage.getItem(mockPlanMdStorageKey(cwd));
+          }
+          planJsonContent = window.localStorage.getItem(mockPlanJsonStorageKey(cwd));
+          const rawMeta = window.localStorage.getItem(mockPlanMetaStorageKey(cwd));
+          if (rawMeta) {
+            const parsedMeta = JSON.parse(rawMeta) as {
+              mdModifiedMs?: number;
+              jsonModifiedMs?: number;
+            };
+            planMdModifiedMs =
+              typeof parsedMeta.mdModifiedMs === "number" ? parsedMeta.mdModifiedMs : null;
+            planJsonModifiedMs =
+              typeof parsedMeta.jsonModifiedMs === "number" ? parsedMeta.jsonModifiedMs : null;
+          }
+        } catch {
+          // Non-fatal
+        }
       }
 
-      if (!content) {
+      const reconciled = reconcileWorkspacePlan({
+        planMdContent,
+        planJsonContent,
+        planMdModifiedMs,
+        planJsonModifiedMs,
+      });
+
+      if (!reconciled) {
         set({
           existingPlanDetected: false,
-          error: "No PLAN.md found in current workspace.",
+          error: "No valid PLAN.md or .pi-plan/plan.json found in current workspace.",
         });
         return;
       }
 
-      const parsed = parsePlanFromMarkdown(content);
-      const canonical = serializePlanToMarkdown(parsed);
+      const canonical = serializePlanToMarkdown(reconciled.plan);
+      if (reconciled.needsPersist) {
+        try {
+          const persisted = await persistPlanFiles(cwd, reconciled.plan);
+          filePath = persisted.planMdPath;
+        } catch {
+          // Non-fatal
+        }
+      } else if (!isTauriRuntime()) {
+        upsertMockWorkspaceFile("PLAN.md", canonical, "M");
+        void useExplorerStore.getState().refresh();
+      }
+
+      const sourceLabel =
+        reconciled.source === "plan_json"
+          ? ".pi-plan/plan.json"
+          : reconciled.source === "synced"
+            ? "PLAN.md + .pi-plan/plan.json"
+            : "PLAN.md";
+
       set({
-        plan: parsed,
+        plan: reconciled.plan,
         planMarkdown: canonical,
         planFilePath: filePath,
-        goalInput: parsed.goal || get().goalInput,
+        goalInput: reconciled.plan.goal || get().goalInput,
         existingPlanDetected: true,
-        phase: derivePhaseFromPlan(parsed),
+        phase: derivePhaseFromPlan(reconciled.plan),
         runAllActive: false,
         pausedState: null,
+        resumedInfo: {
+          source: reconciled.source,
+          restoredAt: new Date().toISOString(),
+          interruptedStepIds: reconciled.interruptedStepIds,
+          ...(reconciled.warning ? { warning: reconciled.warning } : {}),
+          nextStepId: reconciled.nextStepId,
+        },
         error: null,
-        statusNote: `Loaded PLAN.md (${parsed.steps.length} steps).`,
+        statusNote: `Loaded ${sourceLabel} (${reconciled.plan.steps.length} steps).`,
       });
     } catch (err) {
       set({ error: `Failed to parse PLAN.md: ${formatError(err)}` });
@@ -1186,7 +1576,65 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
       // Focus Chat tab so the user can watch Pi execute live
       useExplorerStore.getState().setActiveCenterTab("chat");
       useSessionHistoryStore.getState().clearPreview();
-      set({ pausedState: null, error: null });
+      set({ pausedState: null, resumedInfo: null, error: null });
+
+      const runAutoCommitAfterPass = async (totalAttempts: number): Promise<string> => {
+        if (!get().autoCommitEnabled) return "";
+        set({
+          statusNote: `${runAllPrefix()}${stepId} passed. Running auto-commit…`,
+        });
+        try {
+          const latestPlanForCommit = get().plan;
+          const latestStepForCommit = latestPlanForCommit?.steps.find((s) => s.id === stepId);
+          let commitPayload: WorkflowAutoCommitPayload;
+          if (isTauriRuntime()) {
+            commitPayload = await invoke<WorkflowAutoCommitPayload>(
+              "workflow_auto_commit_step",
+              {
+                cwd: activeCwd,
+                stepId,
+                stepTitle: latestStepForCommit?.title ?? initialStep.title,
+                planTitle: latestPlanForCommit?.title ?? plan.title,
+              }
+            );
+          } else {
+            activeMockAbortController = new AbortController();
+            commitPayload = await mockAutoCommitStep(
+              latestStepForCommit ?? initialStep,
+              latestPlanForCommit?.title ?? plan.title,
+              activeMockAbortController.signal
+            );
+            activeMockAbortController = null;
+          }
+
+          if (commitPayload.committed && commitPayload.commitHash) {
+            await persistStepPatch({ commitHash: commitPayload.commitHash });
+            void useExplorerStore.getState().refresh();
+            await appendReviewLog({
+              stepId,
+              stepTitle: latestStepForCommit?.title ?? initialStep.title,
+              event: "auto_commit",
+              executorId: effectiveExecutorId,
+              executorModel: effectiveExecutorModel,
+              reviewer: "git",
+              attempt: totalAttempts,
+              retries: Math.max(0, totalAttempts - 1),
+              summary: `${commitPayload.message} (${commitPayload.filesChanged} file${commitPayload.filesChanged === 1 ? "" : "s"})`,
+              commitHash: commitPayload.commitHash,
+            });
+            return ` · committed ${commitPayload.commitHash}`;
+          }
+          if (commitPayload.skippedReason) {
+            return ` · auto-commit skipped (${commitPayload.skippedReason})`;
+          }
+        } catch (commitErr) {
+          activeMockAbortController = null;
+          set({
+            error: `Step ${stepId} passed, but auto-commit failed: ${formatError(commitErr)}`,
+          });
+        }
+        return "";
+      };
 
       for (let attempt = 1; attempt <= maxLocalAttempts; attempt += 1) {
         if (workflowCancelRequested) {
@@ -1379,11 +1827,213 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
           lastVerifyFailure = undefined;
         }
 
-        // Phase 3: Claude Code Review
-        await persistStepPatch({ status: "awaiting_review" });
-        set({
-          statusNote: `${runAllPrefix()}Pi finished ${stepId}${currentVerifyResult ? " & verify passed" : ""}. Starting Claude review…`,
-        });
+        // Phase 3: Review Policy Gate (every / core-only / local-first)
+        const latestPlanForPolicy = get().plan;
+        const stepIndexForPolicy = latestPlanForPolicy
+          ? latestPlanForPolicy.steps.findIndex((s) => s.id === stepId)
+          : 0;
+        const totalStepsForPolicy = latestPlanForPolicy?.steps.length ?? 1;
+        const reviewDecision = decideStepReviewMode(
+          get().reviewPolicy,
+          stepAfterPi,
+          Math.max(0, stepIndexForPolicy),
+          totalStepsForPolicy
+        );
+
+        // Policy branch A: core-only skips review on non-core steps
+        if (reviewDecision.mode === "skip") {
+          const updatedAfterSkip = await persistStepPatch({ status: "passed" });
+          await appendReviewLog({
+            stepId,
+            stepTitle: stepAfterPi.title,
+            event: "review_skipped",
+            executorId: effectiveExecutorId,
+            executorModel: effectiveExecutorModel,
+            reviewer: "policy:core-only",
+            attempt: nextTotalAttempts,
+            retries: Math.max(0, nextTotalAttempts - 1),
+            verdict: "PASS",
+            summary: reviewDecision.reason,
+          });
+          const commitSuffix = await runAutoCommitAfterPass(nextTotalAttempts);
+          const finalPlanAfterSkip = get().plan ?? updatedAfterSkip;
+          set({
+            phase: finalPlanAfterSkip ? derivePhaseFromPlan(finalPlanAfterSkip) : "approved",
+            activeStepId: null,
+            activeAttempt: 0,
+            activeMaxAttempts: 0,
+            pausedState: null,
+            statusNote: `${runAllPrefix()}${stepId} passed${currentVerifyResult ? " verify" : ""} (review skipped · core-only${commitSuffix}).`,
+          });
+          return "passed";
+        }
+
+        // Policy branch B: local-first screens with LM Studio CODE_PROMPT before escalating to Claude
+        if (reviewDecision.mode === "local-first") {
+          const localEndpoint = get().localReviewerEndpoint;
+          const localModel = get().localReviewerModel;
+          const localTemp = get().localReviewerTemperature;
+
+          await persistStepPatch({ status: "awaiting_review" });
+          set({
+            phase: "reviewing",
+            activeStepId: stepId,
+            error: null,
+            statusNote: `${runAllPrefix()}Running local LM Studio review (${localModel}) on ${stepId}…`,
+          });
+
+          let diffPayloadForLocal: WorkflowStepDiffPayload;
+          if (isTauriRuntime()) {
+            diffPayloadForLocal = await invoke<WorkflowStepDiffPayload>("workflow_get_step_diff", {
+              cwd: activeCwd,
+            });
+          } else {
+            diffPayloadForLocal = mockGetStepDiff(stepAfterPi);
+          }
+
+          let localResult: StepReviewResult | null = null;
+          let localErrorMsg: string | null = null;
+
+          try {
+            if (isTauriRuntime()) {
+              const res = await invoke<ClaudeReviewPayload>("workflow_local_review_step", {
+                request: {
+                  endpoint: localEndpoint,
+                  model: localModel,
+                  temperature: localTemp,
+                  cwd: activeCwd,
+                  planTitle: plan.title,
+                  planGoal: plan.goal,
+                  stepId: stepAfterPi.id,
+                  stepTitle: stepAfterPi.title,
+                  stepDescription: stepAfterPi.description,
+                  stepFiles: stepAfterPi.files,
+                  stepAcceptance: stepAfterPi.acceptance,
+                  executionSummary,
+                  diffText: diffPayloadForLocal.diffText,
+                  diffStat: diffPayloadForLocal.diffStat,
+                  ...(currentVerifyResult
+                    ? {
+                        verifyCommand: currentVerifyResult.command,
+                        verifyPassed: currentVerifyResult.passed,
+                        verifyOutput: currentVerifyResult.output,
+                      }
+                    : {}),
+                },
+              });
+              localResult = {
+                verdict: res.verdict === "PASS" ? "PASS" : "FAIL",
+                summary: res.summary,
+                issues: res.issues,
+                fixes: res.fixes,
+                rawOutput:
+                  res.rawOutput ||
+                  formatCanonicalReviewRawOutput(
+                    res.verdict === "PASS" ? "PASS" : "FAIL",
+                    res.summary,
+                    res.issues,
+                    res.fixes
+                  ),
+                reviewer: res.reviewer || `lmstudio:${localModel}`,
+                reviewedAt: new Date().toISOString(),
+                executorId: effectiveExecutorId,
+                executorModel: effectiveExecutorModel,
+                attempt: nextTotalAttempts,
+                retries: Math.max(0, nextTotalAttempts - 1),
+                ...(diffPayloadForLocal.diffStat ? { diffStat: diffPayloadForLocal.diffStat } : {}),
+              };
+            } else {
+              activeMockAbortController = new AbortController();
+              const mockLocal = await mockLocalReviewStep(stepAfterPi, {
+                model: localModel,
+                outcome: get().mockLocalReviewOutcome,
+                attempt: mockAttemptNumber,
+                diffStat: diffPayloadForLocal.diffStat,
+                signal: activeMockAbortController.signal,
+              });
+              activeMockAbortController = null;
+              localResult = {
+                ...mockLocal,
+                executorId: effectiveExecutorId,
+                executorModel: effectiveExecutorModel,
+                attempt: nextTotalAttempts,
+                retries: Math.max(0, nextTotalAttempts - 1),
+              };
+            }
+          } catch (localErr) {
+            activeMockAbortController = null;
+            if (workflowCancelRequested || isCancellationError(localErr)) {
+              const cur = get().plan;
+              set({
+                phase: cur ? derivePhaseFromPlan(cur) : "approved",
+                activeStepId: null,
+                activeAttempt: 0,
+                activeMaxAttempts: 0,
+                runAllActive: false,
+                pausedState: null,
+                statusNote: `Step ${stepId} local review cancelled.`,
+              });
+              return "cancelled";
+            }
+            localErrorMsg = formatError(localErr);
+          }
+
+          if (localResult && localResult.verdict === "PASS") {
+            const updatedAfterLocal = await persistStepPatch({
+              status: "passed",
+              review: localResult,
+            });
+            await appendReviewLog({
+              stepId,
+              stepTitle: stepAfterPi.title,
+              event: "review_pass",
+              executorId: effectiveExecutorId,
+              executorModel: effectiveExecutorModel,
+              reviewer: localResult.reviewer,
+              attempt: nextTotalAttempts,
+              retries: Math.max(0, nextTotalAttempts - 1),
+              verdict: "PASS",
+              summary: localResult.summary,
+            });
+            const commitSuffix = await runAutoCommitAfterPass(nextTotalAttempts);
+            const finalPlanAfterLocal = get().plan ?? updatedAfterLocal;
+            set({
+              phase: finalPlanAfterLocal ? derivePhaseFromPlan(finalPlanAfterLocal) : "approved",
+              activeStepId: null,
+              activeAttempt: 0,
+              activeMaxAttempts: 0,
+              pausedState: null,
+              statusNote: `${runAllPrefix()}${stepId} passed${currentVerifyResult ? " verify &" : ""} local review (${localResult.reviewer}${commitSuffix}).`,
+            });
+            return "passed";
+          }
+
+          // Local review returned FAIL or failed to connect -> log escalation and run Claude review
+          const escalationSummary = localResult
+            ? `Local review (${localResult.reviewer}) returned FAIL — escalating to Claude: ${localResult.summary}`
+            : `Local reviewer unavailable (${localErrorMsg ?? "connection failed"}) — falling back to Claude review.`;
+          await appendReviewLog({
+            stepId,
+            stepTitle: stepAfterPi.title,
+            event: "local_escalate",
+            executorId: effectiveExecutorId,
+            executorModel: effectiveExecutorModel,
+            reviewer: localResult?.reviewer ?? `lmstudio:${localModel}`,
+            attempt: nextTotalAttempts,
+            retries: Math.max(0, nextTotalAttempts - 1),
+            ...(localResult ? { verdict: localResult.verdict } : {}),
+            summary: escalationSummary,
+          });
+          set({
+            statusNote: `${runAllPrefix()}${localResult ? `Local review flagged ${stepId}` : `Local reviewer unreachable`} — escalating to Claude review…`,
+          });
+        } else {
+          // Policy branch C: direct Claude code review
+          await persistStepPatch({ status: "awaiting_review" });
+          set({
+            statusNote: `${runAllPrefix()}Pi finished ${stepId}${currentVerifyResult ? " & verify passed" : ""}. Starting Claude review…`,
+          });
+        }
 
         const reviewResult = await get().reviewStep(stepId, executionSummary, {
           attempt: mockAttemptNumber,
@@ -1407,61 +2057,7 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
         }
 
         if (reviewResult.verdict === "PASS") {
-          let commitSuffix = "";
-          if (get().autoCommitEnabled) {
-            set({
-              statusNote: `${runAllPrefix()}${stepId} passed review. Running auto-commit…`,
-            });
-            try {
-              const latestPlanForCommit = get().plan;
-              const latestStepForCommit = latestPlanForCommit?.steps.find((s) => s.id === stepId);
-              let commitPayload: WorkflowAutoCommitPayload;
-              if (isTauriRuntime()) {
-                commitPayload = await invoke<WorkflowAutoCommitPayload>(
-                  "workflow_auto_commit_step",
-                  {
-                    cwd: activeCwd,
-                    stepId,
-                    stepTitle: latestStepForCommit?.title ?? initialStep.title,
-                    planTitle: latestPlanForCommit?.title ?? plan.title,
-                  }
-                );
-              } else {
-                activeMockAbortController = new AbortController();
-                commitPayload = await mockAutoCommitStep(
-                  latestStepForCommit ?? initialStep,
-                  latestPlanForCommit?.title ?? plan.title,
-                  activeMockAbortController.signal
-                );
-                activeMockAbortController = null;
-              }
-
-              if (commitPayload.committed && commitPayload.commitHash) {
-                await persistStepPatch({ commitHash: commitPayload.commitHash });
-                void useExplorerStore.getState().refresh();
-                await appendReviewLog({
-                  stepId,
-                  stepTitle: latestStepForCommit?.title ?? initialStep.title,
-                  event: "auto_commit",
-                  executorId: effectiveExecutorId,
-                  executorModel: effectiveExecutorModel,
-                  reviewer: "git",
-                  attempt: nextTotalAttempts,
-                  retries: Math.max(0, nextTotalAttempts - 1),
-                  summary: `${commitPayload.message} (${commitPayload.filesChanged} file${commitPayload.filesChanged === 1 ? "" : "s"})`,
-                  commitHash: commitPayload.commitHash,
-                });
-                commitSuffix = ` · committed ${commitPayload.commitHash}`;
-              } else if (commitPayload.skippedReason) {
-                commitSuffix = ` · auto-commit skipped (${commitPayload.skippedReason})`;
-              }
-            } catch (commitErr) {
-              activeMockAbortController = null;
-              set({
-                error: `Step ${stepId} passed, but auto-commit failed: ${formatError(commitErr)}`,
-              });
-            }
-          }
+          const commitSuffix = await runAutoCommitAfterPass(nextTotalAttempts);
 
           set({
             activeStepId: null,
@@ -1946,10 +2542,11 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
   },
 
   clearPlan: () => {
-    const { phase } = get();
+    const { phase, cwd } = get();
     if (isBusyPhase(phase)) {
       return;
     }
+    userClearedWorkspaceCwd = cwd || usePiStore.getState().cwd || null;
     set({
       phase: "idle",
       plan: null,
@@ -1959,6 +2556,7 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
       activeMaxAttempts: 0,
       runAllActive: false,
       pausedState: null,
+      resumedInfo: null,
       error: null,
       statusNote: null,
     });

@@ -315,3 +315,19 @@ test("PLAN.md round-trip preserves commitHash and review executor/retry metadata
   assert.equal(parsed.steps[0].review?.retries, 1);
   assert.equal(serializePlanToMarkdown(parsed), markdown);
 });
+
+test("PLAN.md round-trip preserves explicit core true/false flags on steps", () => {
+  const plan = createSamplePlan();
+  plan.steps[0].core = true;
+  plan.steps[3].core = false;
+
+  const markdown = serializePlanToMarkdown(plan);
+  assert.match(markdown, /- \*\*Core\*\*: `true`/);
+  assert.match(markdown, /- \*\*Core\*\*: `false`/);
+
+  const parsed = parsePlanFromMarkdown(markdown);
+  assert.equal(parsed.steps[0].core, true);
+  assert.equal(parsed.steps[1].core, undefined);
+  assert.equal(parsed.steps[3].core, false);
+  assert.deepEqual(parsed, plan);
+});

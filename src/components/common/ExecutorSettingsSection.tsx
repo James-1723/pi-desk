@@ -1,9 +1,13 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { ThinkingLevel } from "../../pi/protocol";
 import { usePiStore } from "../../store/usePiStore";
 import { useWorkflowStore } from "../../store/useWorkflowStore";
 import { useTheme } from "../../styles/theme";
 import { ACTIVE_PI_EXECUTOR_ID } from "../../workflow/executors";
+import {
+  LOCAL_REVIEWER_MODEL_PRESETS,
+  REVIEW_POLICY_OPTIONS,
+} from "../../workflow/reviewPolicy";
 
 const THINKING_OPTIONS: Array<{ value: "" | ThinkingLevel; label: string }> = [
   { value: "", label: "Default thinking" },
@@ -25,8 +29,17 @@ export function ExecutorSettingsSection() {
   const executors = useWorkflowStore((s) => s.executors);
   const defaultExecutorId = useWorkflowStore((s) => s.defaultExecutorId);
   const autoCommitEnabled = useWorkflowStore((s) => s.autoCommitEnabled);
+  const reviewPolicy = useWorkflowStore((s) => s.reviewPolicy);
+  const localReviewerEndpoint = useWorkflowStore((s) => s.localReviewerEndpoint);
+  const localReviewerModel = useWorkflowStore((s) => s.localReviewerModel);
+  const localReviewerTemperature = useWorkflowStore((s) => s.localReviewerTemperature);
   const setDefaultExecutorId = useWorkflowStore((s) => s.setDefaultExecutorId);
   const setAutoCommitEnabled = useWorkflowStore((s) => s.setAutoCommitEnabled);
+  const setReviewPolicy = useWorkflowStore((s) => s.setReviewPolicy);
+  const setLocalReviewerEndpoint = useWorkflowStore((s) => s.setLocalReviewerEndpoint);
+  const setLocalReviewerModel = useWorkflowStore((s) => s.setLocalReviewerModel);
+  const setLocalReviewerTemperature = useWorkflowStore((s) => s.setLocalReviewerTemperature);
+  const resetLocalReviewerConfig = useWorkflowStore((s) => s.resetLocalReviewerConfig);
   const addExecutor = useWorkflowStore((s) => s.addExecutor);
   const removeExecutor = useWorkflowStore((s) => s.removeExecutor);
   const resetDefaultExecutors = useWorkflowStore((s) => s.resetDefaultExecutors);
@@ -36,6 +49,21 @@ export function ExecutorSettingsSection() {
   const [modelId, setModelId] = useState("");
   const [thinkingLevel, setThinkingLevel] = useState<"" | ThinkingLevel>("");
   const [formError, setFormError] = useState<string | null>(null);
+  const [draftLocalEndpoint, setDraftLocalEndpoint] = useState(localReviewerEndpoint);
+  const [draftLocalModel, setDraftLocalModel] = useState(localReviewerModel);
+  const [draftLocalTemp, setDraftLocalTemp] = useState(String(localReviewerTemperature));
+
+  useEffect(() => {
+    setDraftLocalEndpoint(localReviewerEndpoint);
+  }, [localReviewerEndpoint]);
+
+  useEffect(() => {
+    setDraftLocalModel(localReviewerModel);
+  }, [localReviewerModel]);
+
+  useEffect(() => {
+    setDraftLocalTemp(String(localReviewerTemperature));
+  }, [localReviewerTemperature]);
 
   const handleQuickFillModel = (raw: string) => {
     if (!raw) return;
@@ -302,6 +330,134 @@ export function ExecutorSettingsSection() {
           </button>
           <button type="button" onClick={resetDefaultExecutors} className={secondaryBtnClass}>
             RESET LIST
+          </button>
+        </div>
+      </div>
+
+      {/* Review Policy & Local LM Studio Reviewer (Stage 8) */}
+      <div className="pt-3 border-t border-rule flex flex-col gap-2.5">
+        <div className={headingClass}>REVIEW POLICY & LOCAL REVIEWER</div>
+
+        <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="Settings review policy">
+          {REVIEW_POLICY_OPTIONS.map((opt) => {
+            const active = reviewPolicy === opt.value;
+            return (
+              <button
+                key={`settings-policy-${opt.value}`}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setReviewPolicy(opt.value)}
+                title={opt.description}
+                className={`py-1.5 px-2 rounded-control border theme-label theme-interactive ${
+                  active
+                    ? isSynthwave
+                      ? "border-status-success text-status-success bg-surface-raised"
+                      : "border-ink bg-ink text-accent-ink"
+                    : "border-rule bg-surface text-ink-muted hover:text-ink"
+                }`}
+              >
+                {opt.shortLabel}
+              </button>
+            );
+          })}
+        </div>
+
+        <p className="text-[11px] text-ink-muted m-0 leading-snug">
+          {REVIEW_POLICY_OPTIONS.find((o) => o.value === reviewPolicy)?.description}
+        </p>
+
+        <div className="flex flex-col gap-1.5">
+          <label htmlFor="local-reviewer-endpoint" className="theme-label text-ink-muted">
+            LM STUDIO ENDPOINT (CODE_PROMPT)
+          </label>
+          <input
+            id="local-reviewer-endpoint"
+            type="text"
+            value={draftLocalEndpoint}
+            onChange={(e) => setDraftLocalEndpoint(e.target.value)}
+            onBlur={() => setLocalReviewerEndpoint(draftLocalEndpoint)}
+            placeholder="http://localhost:1234/v1/chat/completions"
+            className={inputClass}
+          />
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <label htmlFor="local-reviewer-model" className="theme-label text-ink-muted">
+              LOCAL REVIEW MODEL
+            </label>
+            <div className="flex items-center gap-1">
+              {LOCAL_REVIEWER_MODEL_PRESETS.map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => {
+                    setDraftLocalModel(preset);
+                    setLocalReviewerModel(preset);
+                  }}
+                  className={`px-1.5 py-0.5 rounded-control border font-mono text-[10px] theme-interactive ${
+                    localReviewerModel === preset
+                      ? isSynthwave
+                        ? "border-status-success text-status-success bg-surface-raised"
+                        : "border-ink bg-ink text-accent-ink"
+                      : "border-rule bg-surface text-ink-muted hover:text-ink"
+                  }`}
+                >
+                  {preset.split("/").pop()}
+                </button>
+              ))}
+            </div>
+          </div>
+          <input
+            id="local-reviewer-model"
+            type="text"
+            value={draftLocalModel}
+            onChange={(e) => setDraftLocalModel(e.target.value)}
+            onBlur={() => setLocalReviewerModel(draftLocalModel)}
+            placeholder="google/gemma-4-12b-qat"
+            className={inputClass}
+          />
+        </div>
+
+        <div className="grid grid-cols-2 gap-2 items-end">
+          <div className="flex flex-col gap-1">
+            <label htmlFor="local-reviewer-temp" className="theme-label text-ink-muted">
+              TEMPERATURE (0.0–1.0)
+            </label>
+            <input
+              id="local-reviewer-temp"
+              type="number"
+              min={0}
+              max={1}
+              step={0.1}
+              value={draftLocalTemp}
+              onChange={(e) => {
+                setDraftLocalTemp(e.target.value);
+                const parsed = Number.parseFloat(e.target.value);
+                if (Number.isFinite(parsed)) {
+                  setLocalReviewerTemperature(parsed);
+                }
+              }}
+              onBlur={() => {
+                const parsed = Number.parseFloat(draftLocalTemp);
+                setLocalReviewerTemperature(parsed);
+                setDraftLocalTemp(String(useWorkflowStore.getState().localReviewerTemperature));
+              }}
+              className={inputClass}
+            />
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              resetLocalReviewerConfig();
+              const latest = useWorkflowStore.getState();
+              setDraftLocalEndpoint(latest.localReviewerEndpoint);
+              setDraftLocalModel(latest.localReviewerModel);
+              setDraftLocalTemp(String(latest.localReviewerTemperature));
+            }}
+            className={secondaryBtnClass}
+          >
+            RESET LOCAL
           </button>
         </div>
       </div>

@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::{oneshot, Mutex};
@@ -19,6 +19,10 @@ const VERIFY_MAX_TIMEOUT_SECS: u64 = 600;
 const MAX_VERIFY_OUTPUT_BYTES: usize = 16 * 1024;
 const MAX_DIFF_BYTES: usize = 48 * 1024;
 const ALLOWED_READONLY_TOOLS: &str = "Read,Glob,Grep,LS";
+const DEFAULT_LOCAL_REVIEWER_ENDPOINT: &str = "http://localhost:1234/v1/chat/completions";
+const DEFAULT_LOCAL_REVIEWER_MODEL: &str = "google/gemma-4-12b-qat";
+const DEFAULT_LOCAL_REVIEWER_TEMPERATURE: f64 = 0.3;
+const LOCAL_REVIEW_TIMEOUT_SECS: u64 = 90;
 
 const PLAN_JSON_SCHEMA: &str = r#"{
   "type": "object",
@@ -42,6 +46,7 @@ const PLAN_JSON_SCHEMA: &str = r#"{
           "description": { "type": "string", "minLength": 1 },
           "files": { "type": "array", "items": { "type": "string" } },
           "verify": { "type": "string" },
+          "core": { "type": "boolean" },
           "acceptance": { "type": "array", "items": { "type": "string" } }
         }
       }
@@ -114,6 +119,19 @@ pub struct ClaudeReviewRequest {
     pub verify_output: Option<String>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalReviewRequest {
+    #[serde(default)]
+    pub endpoint: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub temperature: Option<f64>,
+    #[serde(flatten)]
+    pub review: ClaudeReviewRequest,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowVerifyPayload {
@@ -134,6 +152,11 @@ pub struct WorkflowPlanFileReadPayload {
     pub exists: bool,
     pub path: String,
     pub content: Option<String>,
+    pub plan_json_exists: bool,
+    pub plan_json_path: String,
+    pub plan_json_content: Option<String>,
+    pub plan_md_modified_ms: Option<u64>,
+    pub plan_json_modified_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -588,6 +611,196 @@ impl ClaudeRuntimeState {
 
         Ok(stdout_text)
     }
+
+    pub async fn run_local_review(
+        &self,
+        req: &LocalReviewRequest,
+    ) -> AppResult<ClaudeReviewPayload> {
+        let endpoint = req
+            .endpoint
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(DEFAULT_LOCAL_REVIEWER_ENDPOINT);
+
+        if !(endpoint.starts_with("http://") || endpoint.starts_with("https://")) {
+            return Err(AppError::Claude(format!(
+                "Local reviewer endpoint must start with http:// or https://: {}",
+                endpoint
+            )));
+        }
+
+        let model = req
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(DEFAULT_LOCAL_REVIEWER_MODEL);
+
+        let temperature = req
+            .temperature
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(0.0, 1.0))
+            .unwrap_or(DEFAULT_LOCAL_REVIEWER_TEMPERATURE);
+
+        let (run_id, cancel_rx) = self.register_run().await?;
+        let started = Instant::now();
+
+        let result = self
+            .run_local_review_inner(endpoint, model, temperature, &req.review, cancel_rx, started)
+            .await;
+
+        self.clear_run(run_id).await;
+        result
+    }
+
+    async fn run_local_review_inner(
+        &self,
+        endpoint: &str,
+        model: &str,
+        temperature: f64,
+        review_req: &ClaudeReviewRequest,
+        cancel_rx: oneshot::Receiver<()>,
+        started: Instant,
+    ) -> AppResult<ClaudeReviewPayload> {
+        let (system_prompt, user_prompt) = build_local_code_prompt(review_req);
+        let body = serde_json::json!({
+            "model": model,
+            "temperature": temperature,
+            "messages": [
+                { "role": "system", "content": system_prompt },
+                { "role": "user", "content": user_prompt }
+            ]
+        });
+        let body_bytes = serde_json::to_vec(&body)
+            .map_err(|e| AppError::Claude(format!("Failed to serialize local review request: {}", e)))?;
+
+        let curl_bin = if is_executable_file(Path::new("/usr/bin/curl")) {
+            "/usr/bin/curl"
+        } else {
+            "curl"
+        };
+
+        let mut cmd = Command::new(curl_bin);
+        cmd.args([
+            "--silent",
+            "--show-error",
+            "--connect-timeout",
+            "10",
+            "--max-time",
+            &LOCAL_REVIEW_TIMEOUT_SECS.to_string(),
+            "-X",
+            "POST",
+            "-H",
+            "Content-Type: application/json",
+            "--data-binary",
+            "@-",
+            "-w",
+            "\n%{http_code}",
+            endpoint,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+        let mut child = cmd.spawn().map_err(|e| {
+            AppError::Claude(format!("Failed to invoke curl for local reviewer: {}", e))
+        })?;
+
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(&body_bytes).await.map_err(|e| {
+                AppError::Claude(format!("Failed to write local review JSON body: {}", e))
+            })?;
+            let _ = stdin.shutdown().await;
+        }
+
+        let mut stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| AppError::Claude("Local reviewer stdout handle unavailable".to_string()))?;
+        let mut stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| AppError::Claude("Local reviewer stderr handle unavailable".to_string()))?;
+
+        let stdout_task = tokio::spawn(async move {
+            let mut buf = Vec::new();
+            let _ = stdout.read_to_end(&mut buf).await;
+            buf
+        });
+        let stderr_task = tokio::spawn(async move {
+            let mut buf = Vec::new();
+            let _ = stderr.read_to_end(&mut buf).await;
+            buf
+        });
+
+        let wait_outcome = tokio::select! {
+            status_res = timeout(Duration::from_secs(LOCAL_REVIEW_TIMEOUT_SECS + 5), child.wait()) => {
+                match status_res {
+                    Ok(Ok(status)) => Ok(status),
+                    Ok(Err(e)) => Err(AppError::Claude(format!("Local reviewer process wait failed: {}", e))),
+                    Err(_) => {
+                        let _ = child.kill().await;
+                        let _ = child.wait().await;
+                        Err(AppError::Claude(format!(
+                            "Local reviewer timed out after {} seconds.",
+                            LOCAL_REVIEW_TIMEOUT_SECS
+                        )))
+                    }
+                }
+            }
+            _ = cancel_rx => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                Err(AppError::Claude("Claude request cancelled by user.".to_string()))
+            }
+        };
+
+        let status = match wait_outcome {
+            Ok(s) => s,
+            Err(err) => {
+                stdout_task.abort();
+                stderr_task.abort();
+                return Err(err);
+            }
+        };
+
+        let stdout_bytes = stdout_task.await.unwrap_or_default();
+        let stderr_bytes = stderr_task.await.unwrap_or_default();
+        let stdout_text = String::from_utf8_lossy(&stdout_bytes).to_string();
+        let stderr_text = String::from_utf8_lossy(&stderr_bytes).trim().to_string();
+        let duration_ms = Some(started.elapsed().as_millis() as u64);
+
+        if !status.success() {
+            let detail = if !stderr_text.is_empty() {
+                stderr_text
+            } else {
+                format!("curl exit code {:?}", status.code())
+            };
+            return Err(AppError::Claude(format!(
+                "Local reviewer unreachable at {}: {}",
+                endpoint, detail
+            )));
+        }
+
+        let (response_body, http_code_str) = match stdout_text.rsplit_once('\n') {
+            Some((body_part, code_part)) => (body_part.trim(), code_part.trim()),
+            None => (stdout_text.trim(), ""),
+        };
+        let http_code = http_code_str.parse::<u16>().unwrap_or(0);
+        if !(200..300).contains(&http_code) {
+            let snippet: String = response_body.chars().take(320).collect();
+            return Err(AppError::Claude(format!(
+                "Local reviewer HTTP {} from {}: {}",
+                http_code,
+                endpoint,
+                if snippet.is_empty() { "(empty response)" } else { &snippet }
+            )));
+        }
+
+        parse_openai_chat_completion_review(response_body, model, duration_ms)
+    }
 }
 
 fn parse_semver_tuple(name: &str) -> (u64, u64, u64) {
@@ -840,6 +1053,7 @@ pub fn build_planning_prompt(goal: &str, existing_plan_md: Option<&str>) -> Stri
     prompt.push_str("Guidelines:\n");
     prompt.push_str("- Break the goal into 2 to 7 small, independently verifiable steps (IDs: S1, S2, ...).\n");
     prompt.push_str("- Each step must list exact target file paths, clear implementation instructions, a short verify command if applicable, and concrete acceptance criteria.\n");
+    prompt.push_str("- Optionally set \"core\": true on core runtime/state/backend/high-risk steps and \"core\": false on lightweight docs/formatting steps.\n");
     prompt.push_str("- Keep code identifiers and file paths in English; you may match the user's language for titles/descriptions.\n\n");
     prompt.push_str("## User Goal\n");
     prompt.push_str(goal.trim());
@@ -941,6 +1155,177 @@ pub fn build_review_prompt(req: &ClaudeReviewRequest) -> String {
     }
 
     prompt
+}
+
+/// Builds the local LM Studio `CODE_PROMPT` pair aligned with `verify_action.py`:
+/// Line 1 strictly `VERDICT: PASS` or `VERDICT: FAIL`, Traditional Chinese issues & fixes,
+/// English code identifiers/paths/snippets.
+pub fn build_local_code_prompt(req: &ClaudeReviewRequest) -> (String, String) {
+    let system_prompt = "\
+You are a strict local code reviewer following the CODE_PROMPT protocol.
+Output rules (MUST FOLLOW EXACTLY):
+1. Line 1 MUST be strictly `VERDICT: PASS` or `VERDICT: FAIL`.
+2. Immediately after Line 1, write a concise 1–2 sentence summary in Traditional Chinese (繁體中文).
+3. If `VERDICT: FAIL`, include sections headed `問題：` and `修正方案：` with `- ` bullet items written in Traditional Chinese (繁體中文).
+4. Keep all code identifiers, file paths, CLI commands, and code snippets in English.
+5. Focus strictly on correctness, safety, edge cases, and whether the step satisfies its acceptance criteria without regressions."
+        .to_string();
+
+    let mut user = String::new();
+    user.push_str(&format!("## Plan: {}\n", req.plan_title));
+    user.push_str(&format!("Goal: {}\n\n", req.plan_goal));
+    user.push_str(&format!("## Step {}: {}\n", req.step_id, req.step_title));
+    user.push_str(&format!("Description:\n{}\n\n", req.step_description));
+
+    if !req.step_files.is_empty() {
+        user.push_str("Target Files:\n");
+        for f in &req.step_files {
+            user.push_str(&format!("- {}\n", f));
+        }
+        user.push('\n');
+    }
+
+    if !req.step_acceptance.is_empty() {
+        user.push_str("Acceptance Criteria:\n");
+        for a in &req.step_acceptance {
+            user.push_str(&format!("- {}\n", a));
+        }
+        user.push('\n');
+    }
+
+    if !req.execution_summary.trim().is_empty() {
+        user.push_str("## Execution Summary\n");
+        user.push_str(req.execution_summary.trim());
+        user.push_str("\n\n");
+    }
+
+    if let Some(verify_cmd) = req
+        .verify_command
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let status_label = match req.verify_passed {
+            Some(true) => "PASSED",
+            Some(false) => "FAILED",
+            None => "UNKNOWN",
+        };
+        user.push_str(&format!(
+            "## Verification Result ({})\nCommand: `{}`\n",
+            status_label, verify_cmd
+        ));
+        if let Some(verify_out) = req
+            .verify_output
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            user.push_str("```\n");
+            user.push_str(verify_out);
+            user.push_str("\n```\n\n");
+        } else {
+            user.push('\n');
+        }
+    }
+
+    if !req.diff_stat.trim().is_empty() {
+        user.push_str("## Diff Stat\n");
+        user.push_str(req.diff_stat.trim());
+        user.push_str("\n\n");
+    }
+
+    user.push_str("## Git Diff\n");
+    if req.diff_text.trim().is_empty() {
+        user.push_str("(No git diff captured.)\n");
+    } else {
+        user.push_str(req.diff_text.trim());
+        user.push('\n');
+    }
+
+    (system_prompt, user)
+}
+
+fn strip_reasoning_tags(text: &str) -> String {
+    let mut current = text.trim().to_string();
+    for (open_tag, close_tag) in [("<think>", "</think>"), ("<thought>", "</thought>")] {
+        loop {
+            let lower = current.to_ascii_lowercase();
+            let Some(start) = lower.find(open_tag) else {
+                break;
+            };
+            if let Some(end_rel) = lower[start + open_tag.len()..].find(close_tag) {
+                let end = start + open_tag.len() + end_rel + close_tag.len();
+                current = format!("{}{}", &current[..start], &current[end..]);
+                current = current.trim().to_string();
+            } else {
+                break;
+            }
+        }
+    }
+    current
+}
+
+/// Parses an OpenAI-compatible Chat Completions response from LM Studio into a ClaudeReviewPayload.
+pub fn parse_openai_chat_completion_review(
+    response_body: &str,
+    model: &str,
+    duration_ms: Option<u64>,
+) -> AppResult<ClaudeReviewPayload> {
+    let parsed: Value = serde_json::from_str(response_body).map_err(|e| {
+        AppError::Claude(format!(
+            "Failed to parse local reviewer JSON response: {}",
+            e
+        ))
+    })?;
+
+    if let Some(err_msg) = parsed
+        .get("error")
+        .and_then(|e| e.get("message").and_then(Value::as_str).or_else(|| e.as_str()))
+    {
+        return Err(AppError::Claude(format!(
+            "Local reviewer error: {}",
+            err_msg
+        )));
+    }
+
+    let content_val = parsed
+        .get("choices")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(|c| c.get("message"))
+        .and_then(|m| m.get("content"))
+        .ok_or_else(|| {
+            AppError::Claude("Local reviewer response missing choices[0].message.content.".to_string())
+        })?;
+
+    let raw_content = if let Some(s) = content_val.as_str() {
+        s.to_string()
+    } else if let Some(parts) = content_val.as_array() {
+        parts
+            .iter()
+            .filter_map(|p| p.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else {
+        String::new()
+    };
+
+    let cleaned = strip_reasoning_tags(&raw_content);
+    if cleaned.trim().is_empty() {
+        return Err(AppError::Claude(
+            "Local reviewer returned empty message content.".to_string(),
+        ));
+    }
+
+    let mut payload = parse_plain_verdict_text(&cleaned, duration_ms);
+    let actual_model = parsed
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(model);
+    payload.reviewer = format!("lmstudio:{}", actual_model);
+    Ok(payload)
 }
 
 fn parse_envelope(stdout: &str) -> AppResult<Value> {
@@ -1312,24 +1697,45 @@ fn validate_workspace_root(cwd: &str) -> AppResult<PathBuf> {
     Ok(std::fs::canonicalize(&root).unwrap_or(root))
 }
 
+fn file_modified_ms(path: &Path) -> Option<u64> {
+    std::fs::metadata(path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+}
+
 pub async fn read_workspace_plan(cwd: &str) -> AppResult<WorkflowPlanFileReadPayload> {
     let root = validate_workspace_root(cwd)?;
     let plan_path = root.join("PLAN.md");
+    let plan_json_path = root.join(".pi-plan").join("plan.json");
     let path_str = plan_path.to_string_lossy().into_owned();
+    let plan_json_path_str = plan_json_path.to_string_lossy().into_owned();
 
-    if !plan_path.is_file() {
-        return Ok(WorkflowPlanFileReadPayload {
-            exists: false,
-            path: path_str,
-            content: None,
-        });
-    }
+    let md_exists = plan_path.is_file();
+    let json_exists = plan_json_path.is_file();
 
-    let content = tokio::fs::read_to_string(&plan_path).await?;
+    let md_content = if md_exists {
+        Some(tokio::fs::read_to_string(&plan_path).await?)
+    } else {
+        None
+    };
+
+    let json_content = if json_exists {
+        tokio::fs::read_to_string(&plan_json_path).await.ok()
+    } else {
+        None
+    };
+
     Ok(WorkflowPlanFileReadPayload {
-        exists: true,
+        exists: md_exists,
         path: path_str,
-        content: Some(content),
+        content: md_content,
+        plan_json_exists: json_exists,
+        plan_json_path: plan_json_path_str,
+        plan_json_content: json_content,
+        plan_md_modified_ms: if md_exists { file_modified_ms(&plan_path) } else { None },
+        plan_json_modified_ms: if json_exists { file_modified_ms(&plan_json_path) } else { None },
     })
 }
 
@@ -1764,5 +2170,80 @@ claude is /Users/demo/.bun/bin/claude
         assert!(!subject.contains('\n'));
         assert!(subject.starts_with("chore(workflow): complete S2 - "));
         assert!(subject.chars().count() <= 72);
+    }
+
+    #[test]
+    fn build_local_code_prompt_enforces_verdict_and_traditional_chinese() {
+        let req = ClaudeReviewRequest {
+            cwd: "/tmp".to_string(),
+            plan_title: "Stage 8".to_string(),
+            plan_goal: "Local-first review".to_string(),
+            step_id: "S1".to_string(),
+            step_title: "Add local review".to_string(),
+            step_description: "Query LM Studio".to_string(),
+            step_files: vec!["src-tauri/src/claude.rs".to_string()],
+            step_acceptance: vec!["Returns VERDICT line 1".to_string()],
+            execution_summary: "Added curl client".to_string(),
+            diff_text: "+pub fn run_local_review() {}".to_string(),
+            diff_stat: "1 file changed".to_string(),
+            verify_command: Some("cargo test".to_string()),
+            verify_passed: Some(true),
+            verify_output: Some("ok".to_string()),
+        };
+        let (system, user) = build_local_code_prompt(&req);
+        assert!(system.contains("VERDICT: PASS"));
+        assert!(system.contains("VERDICT: FAIL"));
+        assert!(system.contains("繁體中文"));
+        assert!(user.contains("## Step S1: Add local review"));
+        assert!(user.contains("Command: `cargo test`"));
+    }
+
+    #[test]
+    fn parse_openai_chat_completion_review_handles_think_tags_and_verdict() {
+        let body = r#"{
+            "model": "google/gemma-4-12b-qat",
+            "choices": [
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": "<think>checking diff...</think>\nVERDICT: FAIL\n缺少超時保護。\n\n問題：\n- 未處理 HTTP 500 回應\n\n修正方案：\n- 檢查 http_code 區間 200..300"
+                    }
+                }
+            ]
+        }"#;
+        let parsed = parse_openai_chat_completion_review(body, "google/gemma-4-12b-qat", Some(420))
+            .expect("should parse OpenAI completion");
+        assert_eq!(parsed.verdict, "FAIL");
+        assert_eq!(parsed.reviewer, "lmstudio:google/gemma-4-12b-qat");
+        assert_eq!(parsed.issues, vec!["未處理 HTTP 500 回應"]);
+        assert_eq!(parsed.fixes, vec!["檢查 http_code 區間 200..300"]);
+        assert_eq!(parsed.duration_ms, Some(420));
+    }
+
+    #[tokio::test]
+    async fn read_workspace_plan_returns_both_plan_md_and_plan_json() {
+        let dir = std::env::temp_dir().join(format!(
+            "luther_stage8_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let dir_str = dir.to_string_lossy().into_owned();
+
+        write_workspace_plan(&dir_str, "# Plan: Test\n", "{\"version\":1}")
+            .await
+            .expect("write plan files");
+
+        let read = read_workspace_plan(&dir_str)
+            .await
+            .expect("read plan files");
+        assert!(read.exists);
+        assert!(read.plan_json_exists);
+        assert_eq!(read.content.as_deref(), Some("# Plan: Test\n"));
+        assert_eq!(read.plan_json_content.as_deref(), Some("{\"version\":1}"));
+        assert!(read.plan_md_modified_ms.is_some());
+        assert!(read.plan_json_modified_ms.is_some());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

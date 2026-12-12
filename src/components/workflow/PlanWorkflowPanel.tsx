@@ -6,6 +6,7 @@ import { usePiStore } from "../../store/usePiStore";
 import { useWorkflowStore } from "../../store/useWorkflowStore";
 import { useTheme } from "../../styles/theme";
 import { MAX_MAX_RETRIES, MIN_MAX_RETRIES, summarizePlanProgress } from "../../workflow/retryPolicy";
+import { assessCoreStep, REVIEW_POLICY_OPTIONS } from "../../workflow/reviewPolicy";
 import type {
   MockOutcomeMode,
   PlanStep,
@@ -112,6 +113,10 @@ function reviewLogEventLabel(event: WorkflowReviewLogEvent): string {
       return "REVIEW PASS";
     case "review_fail":
       return "REVIEW FAIL";
+    case "review_skipped":
+      return "REVIEW SKIP";
+    case "local_escalate":
+      return "LOCAL → CLAUDE";
     case "verify_fail":
       return "VERIFY FAIL";
     case "auto_commit":
@@ -152,26 +157,35 @@ export function PlanWorkflowPanel() {
   const maxRetries = useWorkflowStore((s) => s.maxRetries);
   const autoRetryEnabled = useWorkflowStore((s) => s.autoRetryEnabled);
   const autoCommitEnabled = useWorkflowStore((s) => s.autoCommitEnabled);
+  const reviewPolicy = useWorkflowStore((s) => s.reviewPolicy);
+  const localReviewerModel = useWorkflowStore((s) => s.localReviewerModel);
+  const localReviewerTemperature = useWorkflowStore((s) => s.localReviewerTemperature);
   const executors = useWorkflowStore((s) => s.executors);
   const defaultExecutorId = useWorkflowStore((s) => s.defaultExecutorId);
   const reviewLog = useWorkflowStore((s) => s.reviewLog);
   const runAllActive = useWorkflowStore((s) => s.runAllActive);
   const pausedState = useWorkflowStore((s) => s.pausedState);
+  const resumedInfo = useWorkflowStore((s) => s.resumedInfo);
   const claudePathInfo = useWorkflowStore((s) => s.claudePathInfo);
   const error = useWorkflowStore((s) => s.error);
   const statusNote = useWorkflowStore((s) => s.statusNote);
   const mockVerifyOutcome = useWorkflowStore((s) => s.mockVerifyOutcome);
   const mockReviewOutcome = useWorkflowStore((s) => s.mockReviewOutcome);
+  const mockLocalReviewOutcome = useWorkflowStore((s) => s.mockLocalReviewOutcome);
 
   const refreshClaudePath = useWorkflowStore((s) => s.refreshClaudePath);
   const setGoalInput = useWorkflowStore((s) => s.setGoalInput);
   const setMaxRetries = useWorkflowStore((s) => s.setMaxRetries);
   const setAutoRetryEnabled = useWorkflowStore((s) => s.setAutoRetryEnabled);
   const setAutoCommitEnabled = useWorkflowStore((s) => s.setAutoCommitEnabled);
+  const setReviewPolicy = useWorkflowStore((s) => s.setReviewPolicy);
   const setStepExecutor = useWorkflowStore((s) => s.setStepExecutor);
+  const setStepCore = useWorkflowStore((s) => s.setStepCore);
   const clearReviewLog = useWorkflowStore((s) => s.clearReviewLog);
+  const dismissResumedInfo = useWorkflowStore((s) => s.dismissResumedInfo);
   const setMockVerifyOutcome = useWorkflowStore((s) => s.setMockVerifyOutcome);
   const setMockReviewOutcome = useWorkflowStore((s) => s.setMockReviewOutcome);
+  const setMockLocalReviewOutcome = useWorkflowStore((s) => s.setMockLocalReviewOutcome);
   const clearError = useWorkflowStore((s) => s.clearError);
   const generatePlan = useWorkflowStore((s) => s.generatePlan);
   const loadPlanFromDisk = useWorkflowStore((s) => s.loadPlanFromDisk);
@@ -267,6 +281,9 @@ export function PlanWorkflowPanel() {
   const skippedCount = progress?.skipped ?? 0;
   const remainingCount = progress?.remaining ?? 0;
   const totalCount = progress?.total ?? 0;
+  const coreCount = plan
+    ? plan.steps.filter((s, i) => assessCoreStep(s, i, plan.steps.length).isCore).length
+    : 0;
   const defaultExecutor =
     executors.find((e) => e.id === defaultExecutorId) ?? executors[0] ?? null;
 
@@ -536,6 +553,89 @@ export function PlanWorkflowPanel() {
         </section>
       )}
 
+      {/* Startup Auto-Resume Banner */}
+      {!isBusy && phase !== "paused" && plan && resumedInfo && (
+        <section
+          aria-label="Restored workflow progress banner"
+          className="shrink-0 px-4 py-2.5 border-b border-rule-strong bg-surface-subtle flex flex-col gap-1.5"
+        >
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span
+                className={`theme-label px-1.5 py-0.5 rounded-control border shrink-0 ${
+                  isSynthwave
+                    ? "border-status-success text-status-success bg-surface"
+                    : "border-ink bg-ink text-accent-ink"
+                }`}
+              >
+                RESUMED
+              </span>
+              <span className="font-mono text-[11px] text-ink truncate">
+                {resumedInfo.source === "plan_json"
+                  ? ".pi-plan/plan.json"
+                  : resumedInfo.source === "synced"
+                    ? "PLAN.md + plan.json"
+                    : "PLAN.md"}{" "}
+                · {passedCount}/{totalCount} pass
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={dismissResumedInfo}
+              aria-label="Dismiss resume banner"
+              className="theme-label text-ink-muted hover:text-ink shrink-0"
+            >
+              ×
+            </button>
+          </div>
+
+          {resumedInfo.interruptedStepIds.length > 0 && (
+            <div className="text-[11px] text-ink-soft leading-snug">
+              Interrupted step(s){" "}
+              <span className="font-mono text-ink">
+                {resumedInfo.interruptedStepIds.join(", ")}
+              </span>{" "}
+              were reset to a resumable state.
+            </div>
+          )}
+
+          {resumedInfo.warning && (
+            <div className="text-[11px] text-status-error leading-snug">{resumedInfo.warning}</div>
+          )}
+
+          <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+            {plan.approved && remainingCount > 0 && (
+              <button
+                type="button"
+                disabled={piStreaming}
+                onClick={() => void runAllSteps()}
+                className={primaryBtnClass}
+              >
+                {resumedInfo.nextStepId
+                  ? `RESUME FROM ${resumedInfo.nextStepId}`
+                  : `RESUME ALL (${remainingCount})`}
+              </button>
+            )}
+            {!plan.approved && (
+              <button
+                type="button"
+                onClick={() => void approvePlan()}
+                className={primaryBtnClass}
+              >
+                APPROVE PLAN
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={dismissResumedInfo}
+              className={secondaryBtnClass}
+            >
+              DISMISS
+            </button>
+          </div>
+        </section>
+      )}
+
       {/* Non-busy status note */}
       {!isBusy && phase !== "paused" && statusNote && (
         <div className="px-4 py-2 border-b border-rule bg-surface-subtle text-caption text-ink-soft leading-snug">
@@ -588,6 +688,33 @@ export function PlanWorkflowPanel() {
               ))}
             </div>
           </div>
+
+          {reviewPolicy === "local-first" && (
+            <div className="flex items-center justify-between gap-2">
+              <span className="theme-label text-ink-muted">MOCK LOCAL</span>
+              <div className="flex items-center gap-1" role="group" aria-label="Mock local LM Studio review outcome">
+                {MOCK_MODE_OPTIONS.map((opt) => (
+                  <button
+                    key={`local-${opt.value}`}
+                    type="button"
+                    aria-pressed={mockLocalReviewOutcome === opt.value}
+                    onClick={() => setMockLocalReviewOutcome(opt.value)}
+                    className={`px-1.5 py-0.5 rounded-control border theme-label theme-interactive ${
+                      mockLocalReviewOutcome === opt.value
+                        ? opt.value === "fail"
+                          ? "border-status-error bg-status-error text-status-error-ink"
+                          : isSynthwave
+                            ? "border-status-success text-status-success bg-surface-raised"
+                            : "border-ink bg-ink text-accent-ink"
+                        : "border-rule bg-surface text-ink-muted hover:text-ink"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div className="flex items-center justify-between gap-2">
             <span className="theme-label text-ink-muted">MOCK REVIEW</span>
@@ -911,6 +1038,48 @@ export function PlanWorkflowPanel() {
                     EXECUTORS ({executors.length})
                   </button>
                 </div>
+
+                {/* Review Policy Frequency Switcher (every / core-only / local-first) */}
+                <div className="flex flex-col gap-1.5 pt-1.5 border-t border-rule">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="theme-label text-ink-muted">REVIEW POLICY</span>
+                    <div
+                      className="flex items-center gap-1 flex-wrap"
+                      role="group"
+                      aria-label="Workflow review policy"
+                    >
+                      {REVIEW_POLICY_OPTIONS.map((opt) => {
+                        const active = reviewPolicy === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            aria-pressed={active}
+                            disabled={isBusy}
+                            onClick={() => setReviewPolicy(opt.value)}
+                            title={opt.description}
+                            className={`px-1.5 py-0.5 rounded-control border theme-label theme-interactive disabled:opacity-50 ${
+                              active
+                                ? isSynthwave
+                                  ? "border-status-success text-status-success bg-surface-raised"
+                                  : "border-ink bg-ink text-accent-ink"
+                                : "border-rule bg-surface text-ink-muted hover:text-ink"
+                            }`}
+                          >
+                            {opt.shortLabel}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <div className="font-mono text-[10px] text-ink-muted leading-snug">
+                    {reviewPolicy === "core-only"
+                      ? `Reviews core steps only (${coreCount}/${totalCount} core) · lighter steps auto-pass after verify.`
+                      : reviewPolicy === "local-first"
+                        ? `LM Studio (${localReviewerModel} · temp ${localReviewerTemperature}) first → Claude on FAIL.`
+                        : "Every executed step runs Claude code review after verify."}
+                  </div>
+                </div>
               </div>
 
               {/* Approval Gate & Run All Controls */}
@@ -1047,8 +1216,10 @@ export function PlanWorkflowPanel() {
                     {reviewLog.map((entry) => {
                       const isFail =
                         entry.event === "review_fail" || entry.event === "verify_fail";
+                      const isEscalated = entry.event === "local_escalate";
                       const isPass =
                         entry.event === "review_pass" ||
+                        entry.event === "review_skipped" ||
                         entry.event === "auto_commit" ||
                         entry.event === "manual_override";
                       return (
@@ -1057,9 +1228,11 @@ export function PlanWorkflowPanel() {
                           className={`${subtleCardClass} flex flex-col gap-1.5 ${
                             isFail
                               ? "border-status-error"
-                              : isPass && isSynthwave
-                                ? "border-status-success"
-                                : ""
+                              : isEscalated
+                                ? "border-status-running"
+                                : isPass && isSynthwave
+                                  ? "border-status-success"
+                                  : ""
                           }`}
                         >
                           <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -1071,11 +1244,15 @@ export function PlanWorkflowPanel() {
                                 className={`theme-label px-1.5 py-0.5 rounded-control border shrink-0 ${
                                   isFail
                                     ? "border-status-error bg-status-error text-status-error-ink"
-                                    : isPass
+                                    : isEscalated
                                       ? isSynthwave
-                                        ? "border-status-success text-status-success bg-surface"
-                                        : "border-rule bg-status-success text-status-success-ink"
-                                      : "border-rule bg-surface text-ink-muted"
+                                        ? "border-status-running text-status-running bg-surface"
+                                        : "border-rule bg-status-running text-status-running-ink"
+                                      : isPass
+                                        ? isSynthwave
+                                          ? "border-status-success text-status-success bg-surface"
+                                          : "border-rule bg-status-success text-status-success-ink"
+                                        : "border-rule bg-surface text-ink-muted"
                                 }`}
                               >
                                 {reviewLogEventLabel(entry.event)}
@@ -1109,6 +1286,7 @@ export function PlanWorkflowPanel() {
               <div className="flex flex-col gap-2.5">
                 {plan.steps.map((step, index) => {
                   const expanded = isStepExpanded(step, index);
+                  const coreAssessment = assessCoreStep(step, index, plan.steps.length);
                   const isActiveStep = activeStepId === step.id;
                   const isPausedStep = phase === "paused" && pausedState?.stepId === step.id;
                   const canRunStep = plan.approved && !isBusy && !piStreaming && phase !== "paused";
@@ -1143,6 +1321,20 @@ export function PlanWorkflowPanel() {
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5 flex-wrap">
                               <span className="font-mono text-label text-ink-muted">{step.id}</span>
+                              {reviewPolicy === "core-only" && (
+                                <span
+                                  className={`font-mono text-[10px] px-1 border ${
+                                    coreAssessment.isCore
+                                      ? isSynthwave
+                                        ? "border-status-success text-status-success bg-surface-subtle"
+                                        : "border-ink bg-ink text-accent-ink"
+                                      : "border-rule bg-surface-subtle text-ink-muted"
+                                  }`}
+                                  title={coreAssessment.reason}
+                                >
+                                  {coreAssessment.isCore ? "CORE" : "LIGHT"}
+                                </span>
+                              )}
                               {typeof step.attempts === "number" && step.attempts > 0 && (
                                 <span
                                   className="font-mono text-[10px] px-1 border border-rule bg-surface-subtle text-ink-muted"
@@ -1217,6 +1409,42 @@ export function PlanWorkflowPanel() {
                                 <option value={step.executor}>Custom: {step.executor}</option>
                               )}
                             </select>
+                          </div>
+
+                          {/* Per-Step Core Classification (for core-only review policy) */}
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="theme-label text-ink-muted shrink-0">SCOPE</span>
+                              <span
+                                className="font-mono text-[11px] text-ink-soft truncate"
+                                title={coreAssessment.reason}
+                              >
+                                {coreAssessment.isCore ? "Core" : "Light"} (
+                                {coreAssessment.explicit ? "explicit" : "auto"})
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void setStepCore(step.id, !coreAssessment.isCore)}
+                                className="px-1.5 py-0.5 rounded-control border border-rule bg-surface text-ink-muted hover:text-ink hover:border-ink theme-label theme-interactive disabled:opacity-50"
+                                title="Toggle whether this step is reviewed under core-only policy"
+                              >
+                                {coreAssessment.isCore ? "SET LIGHT" : "SET CORE"}
+                              </button>
+                              {coreAssessment.explicit && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => void setStepCore(step.id, undefined)}
+                                  className="px-1.5 py-0.5 rounded-control border border-rule bg-surface text-ink-muted hover:text-ink theme-label theme-interactive disabled:opacity-50"
+                                  title="Reset to automatic core detection"
+                                >
+                                  AUTO
+                                </button>
+                              )}
+                            </div>
                           </div>
 
                           {/* Target Files */}

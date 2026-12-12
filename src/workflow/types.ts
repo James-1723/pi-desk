@@ -25,6 +25,14 @@ export type ReviewVerdict = "PASS" | "FAIL";
 
 export type MockOutcomeMode = "pass" | "fail_once" | "fail";
 
+export type ReviewPolicy = "every" | "core-only" | "local-first";
+
+export interface LocalReviewerConfig {
+  endpoint: string;
+  model: string;
+  temperature: number;
+}
+
 export type WorkflowPauseReason = "verify_failed" | "review_failed" | "pi_exited";
 
 export interface WorkflowExecutorProfile {
@@ -41,6 +49,8 @@ export type WorkflowReviewLogEvent =
   | "verify_fail"
   | "review_pass"
   | "review_fail"
+  | "review_skipped"
+  | "local_escalate"
   | "auto_commit"
   | "manual_override"
   | "skipped";
@@ -112,6 +122,7 @@ export interface PlanStep {
   files: string[];
   verify?: string;
   acceptance: string[];
+  core?: boolean;
   executor?: string;
   attempts?: number;
   commitHash?: string;
@@ -161,6 +172,41 @@ export interface WorkflowPlanFileReadPayload {
   exists: boolean;
   path: string;
   content: string | null;
+  planJsonExists?: boolean;
+  planJsonPath?: string;
+  planJsonContent?: string | null;
+  planMdModifiedMs?: number | null;
+  planJsonModifiedMs?: number | null;
+}
+
+export type WorkflowPlanResumeSource = "plan_md" | "plan_json" | "synced";
+
+export interface WorkflowPlanResumeInfo {
+  source: WorkflowPlanResumeSource;
+  restoredAt: string;
+  interruptedStepIds: string[];
+  warning?: string;
+  nextStepId: string | null;
+}
+
+export interface LocalReviewRequest {
+  cwd: string;
+  endpoint: string;
+  model: string;
+  temperature: number;
+  planTitle: string;
+  planGoal: string;
+  stepId: string;
+  stepTitle: string;
+  stepDescription: string;
+  stepFiles: string[];
+  stepAcceptance: string[];
+  executionSummary: string;
+  diffText: string;
+  diffStat: string;
+  verifyCommand?: string;
+  verifyPassed?: boolean;
+  verifyOutput?: string;
 }
 
 export interface WorkflowPlanFileWritePayload {
