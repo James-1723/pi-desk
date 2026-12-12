@@ -4,6 +4,7 @@ import { isTauriRuntime } from "../../pi/transport";
 import { usePiStore } from "../../store/usePiStore";
 import { useWorkflowStore } from "../../store/useWorkflowStore";
 import { useTheme, type ThemeId } from "../../styles/theme";
+import { ExecutorSettingsSection } from "./ExecutorSettingsSection";
 
 const THEME_OPTIONS: Array<{
   id: ThemeId;
@@ -440,6 +441,9 @@ export function SettingsPanel() {
             </div>
           </div>
 
+          {/* Workflow Executors & Auto-Commit */}
+          <ExecutorSettingsSection />
+
           {piPathInfo?.mergedPath && (
             <div className="pt-5 flex flex-col gap-2">
               <div className="theme-heading text-[12px] text-ink-muted">MERGED LOGIN PATH</div>
@@ -687,6 +691,9 @@ export function SettingsPanel() {
             </div>
           </div>
 
+          {/* Workflow Executors & Auto-Commit */}
+          <ExecutorSettingsSection />
+
           {piPathInfo?.mergedPath && (
             <div className="pt-6 flex flex-col gap-2">
               <div className="theme-label text-ink-muted">MERGED LOGIN PATH</div>
@@ -912,6 +919,9 @@ export function SettingsPanel() {
             </button>
           </div>
         </div>
+
+        {/* Workflow Executors & Auto-Commit */}
+        <ExecutorSettingsSection />
 
         {piPathInfo?.mergedPath && (
           <div className="border-2 border-rule-strong p-3 bg-surface-elevated flex flex-col gap-1.5">

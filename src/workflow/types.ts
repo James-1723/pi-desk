@@ -1,3 +1,5 @@
+import type { ThinkingLevel } from "../pi/protocol";
+
 export type WorkflowPhase =
   | "idle"
   | "planning"
@@ -24,6 +26,40 @@ export type ReviewVerdict = "PASS" | "FAIL";
 export type MockOutcomeMode = "pass" | "fail_once" | "fail";
 
 export type WorkflowPauseReason = "verify_failed" | "review_failed" | "pi_exited";
+
+export interface WorkflowExecutorProfile {
+  id: string;
+  label: string;
+  provider: string;
+  modelId: string;
+  thinkingLevel?: ThinkingLevel;
+  builtIn?: boolean;
+  notes?: string;
+}
+
+export type WorkflowReviewLogEvent =
+  | "verify_fail"
+  | "review_pass"
+  | "review_fail"
+  | "auto_commit"
+  | "manual_override"
+  | "skipped";
+
+export interface WorkflowReviewLogEntry {
+  id: string;
+  timestamp: string;
+  stepId: string;
+  stepTitle: string;
+  event: WorkflowReviewLogEvent;
+  executorId: string;
+  executorModel: string;
+  reviewer: string;
+  attempt: number;
+  retries: number;
+  verdict?: ReviewVerdict;
+  summary: string;
+  commitHash?: string;
+}
 
 export interface WorkflowPausedState {
   stepId: string;
@@ -54,6 +90,10 @@ export interface StepReviewResult {
   reviewer: string;
   reviewedAt: string;
   diffStat?: string;
+  executorId?: string;
+  executorModel?: string;
+  attempt?: number;
+  retries?: number;
 }
 
 export interface StepExecutionRetryContext {
@@ -74,6 +114,7 @@ export interface PlanStep {
   acceptance: string[];
   executor?: string;
   attempts?: number;
+  commitHash?: string;
   verifyResult?: StepVerifyResult;
   review?: StepReviewResult;
 }
@@ -145,4 +186,18 @@ export interface WorkflowVerifyPayload {
   durationMs: number;
   timedOut: boolean;
   truncated: boolean;
+}
+
+export interface WorkflowAutoCommitPayload {
+  committed: boolean;
+  commitHash: string | null;
+  message: string;
+  filesChanged: number;
+  skippedReason: string | null;
+}
+
+export interface WorkflowReviewLogReadPayload {
+  exists: boolean;
+  path: string;
+  content: string | null;
 }

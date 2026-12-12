@@ -219,6 +219,9 @@ export function serializePlanToMarkdown(plan: WorkflowPlan): string {
     if (typeof step.attempts === "number" && Number.isFinite(step.attempts) && step.attempts >= 0) {
       out.push(`- **Attempts**: \`${Math.floor(step.attempts)}\``);
     }
+    if (step.commitHash && step.commitHash.trim()) {
+      out.push(`- **Commit**: \`${step.commitHash.replace(/`/g, "\\`")}\``);
+    }
 
     out.push("- **Description**:");
     if (step.description.trim().length > 0) {
@@ -253,6 +256,18 @@ export function serializePlanToMarkdown(plan: WorkflowPlan): string {
       out.push(`  - **Verdict**: \`${step.review.verdict}\``);
       out.push(`  - **Reviewer**: \`${step.review.reviewer.replace(/`/g, "\\`")}\``);
       out.push(`  - **ReviewedAt**: \`${step.review.reviewedAt}\``);
+      if (step.review.executorId && step.review.executorId.trim()) {
+        out.push(`  - **ExecutorId**: \`${step.review.executorId.replace(/`/g, "\\`")}\``);
+      }
+      if (step.review.executorModel && step.review.executorModel.trim()) {
+        out.push(`  - **ExecutorModel**: \`${step.review.executorModel.replace(/`/g, "\\`")}\``);
+      }
+      if (typeof step.review.attempt === "number" && Number.isFinite(step.review.attempt)) {
+        out.push(`  - **Attempt**: \`${Math.floor(step.review.attempt)}\``);
+      }
+      if (typeof step.review.retries === "number" && Number.isFinite(step.review.retries)) {
+        out.push(`  - **Retries**: \`${Math.max(0, Math.floor(step.review.retries))}\``);
+      }
       if (step.review.diffStat && step.review.diffStat.trim()) {
         out.push(`  - **DiffStat**: \`${step.review.diffStat.replace(/`/g, "\\`")}\``);
       }
@@ -301,6 +316,7 @@ function parseStepSection(headerLine: string, bodyLines: string[], index: number
   let verify: string | undefined;
   let executor: string | undefined;
   let attempts: number | undefined;
+  let commitHash: string | undefined;
   let description = "";
   let acceptance: string[] = [];
   let verifyResult: StepVerifyResult | undefined;
@@ -349,6 +365,14 @@ function parseStepSection(headerLine: string, bodyLines: string[], index: number
       if (Number.isFinite(num) && num >= 0) {
         attempts = num;
       }
+      i += 1;
+      continue;
+    }
+
+    const commitMatch = /^-\s+\*\*Commit\*\*:\s*(.+)$/.exec(line);
+    if (commitMatch) {
+      const parsed = unescapeBackticks(commitMatch[1]).trim();
+      if (parsed) commitHash = parsed;
       i += 1;
       continue;
     }
@@ -428,6 +452,7 @@ function parseStepSection(headerLine: string, bodyLines: string[], index: number
     acceptance,
     ...(executor ? { executor } : {}),
     ...(attempts !== undefined ? { attempts } : {}),
+    ...(commitHash ? { commitHash } : {}),
     ...(verifyResult ? { verifyResult } : {}),
     ...(review ? { review } : {}),
   };
@@ -520,6 +545,10 @@ function parseReviewBlock(lines: string[]): StepReviewResult | undefined {
   let verdict: ReviewVerdict | null = null;
   let reviewer = "claude";
   let reviewedAt = "";
+  let executorId: string | undefined;
+  let executorModel: string | undefined;
+  let attempt: number | undefined;
+  let retries: number | undefined;
   let diffStat: string | undefined;
   let summary = "";
   const issues: string[] = [];
@@ -546,6 +575,38 @@ function parseReviewBlock(lines: string[]): StepReviewResult | undefined {
     const reviewedAtMatch = /^ {2}-\s+\*\*ReviewedAt\*\*:\s*(.+)$/.exec(line);
     if (reviewedAtMatch) {
       reviewedAt = unescapeBackticks(reviewedAtMatch[1]);
+      mode = "none";
+      continue;
+    }
+
+    const executorIdMatch = /^ {2}-\s+\*\*ExecutorId\*\*:\s*(.+)$/.exec(line);
+    if (executorIdMatch) {
+      const parsed = unescapeBackticks(executorIdMatch[1]).trim();
+      if (parsed) executorId = parsed;
+      mode = "none";
+      continue;
+    }
+
+    const executorModelMatch = /^ {2}-\s+\*\*ExecutorModel\*\*:\s*(.+)$/.exec(line);
+    if (executorModelMatch) {
+      const parsed = unescapeBackticks(executorModelMatch[1]).trim();
+      if (parsed) executorModel = parsed;
+      mode = "none";
+      continue;
+    }
+
+    const attemptMatch = /^ {2}-\s+\*\*Attempt\*\*:\s*(.+)$/.exec(line);
+    if (attemptMatch) {
+      const num = Number.parseInt(unescapeBackticks(attemptMatch[1]).trim(), 10);
+      if (Number.isFinite(num) && num >= 0) attempt = num;
+      mode = "none";
+      continue;
+    }
+
+    const retriesMatch = /^ {2}-\s+\*\*Retries\*\*:\s*(.+)$/.exec(line);
+    if (retriesMatch) {
+      const num = Number.parseInt(unescapeBackticks(retriesMatch[1]).trim(), 10);
+      if (Number.isFinite(num) && num >= 0) retries = num;
       mode = "none";
       continue;
     }
@@ -592,6 +653,10 @@ function parseReviewBlock(lines: string[]): StepReviewResult | undefined {
     rawOutput: formatCanonicalReviewRawOutput(verdict, summary, issues, fixes),
     reviewer,
     reviewedAt: reviewedAt || new Date().toISOString(),
+    ...(executorId ? { executorId } : {}),
+    ...(executorModel ? { executorModel } : {}),
+    ...(attempt !== undefined ? { attempt } : {}),
+    ...(retries !== undefined ? { retries } : {}),
     ...(diffStat ? { diffStat } : {}),
   };
 }

@@ -7,8 +7,9 @@ pub mod terminal;
 
 use crate::claude::{
     ClaudePathInfo, ClaudePlanPayload, ClaudeReviewPayload, ClaudeReviewRequest,
-    ClaudeRuntimeState, WorkflowPlanFileReadPayload, WorkflowPlanFileWritePayload,
-    WorkflowStepDiffPayload, WorkflowVerifyPayload, CUSTOM_CLAUDE_PATH_KEY,
+    ClaudeRuntimeState, WorkflowAutoCommitPayload, WorkflowPlanFileReadPayload,
+    WorkflowPlanFileWritePayload, WorkflowReviewLogReadPayload, WorkflowStepDiffPayload,
+    WorkflowVerifyPayload, CUSTOM_CLAUDE_PATH_KEY,
 };
 use crate::error::{AppError, AppResult};
 use crate::explorer::{FileTreeNode, ReadFilePayload, WorkspaceWatcherState};
@@ -531,6 +532,26 @@ async fn workflow_cancel_verify(claude_state: State<'_, ClaudeRuntimeState>) -> 
     Ok(claude_state.cancel_verify().await)
 }
 
+#[tauri::command]
+async fn workflow_auto_commit_step(
+    cwd: String,
+    step_id: String,
+    step_title: String,
+    plan_title: String,
+) -> AppResult<WorkflowAutoCommitPayload> {
+    claude::auto_commit_step(&cwd, &step_id, &step_title, &plan_title).await
+}
+
+#[tauri::command]
+async fn workflow_read_review_log(cwd: String) -> AppResult<WorkflowReviewLogReadPayload> {
+    claude::read_workspace_review_log(&cwd).await
+}
+
+#[tauri::command]
+async fn workflow_write_review_log(cwd: String, log_json: String) -> AppResult<String> {
+    claude::write_workspace_review_log(&cwd, &log_json).await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -629,7 +650,10 @@ pub fn run() {
             workflow_write_plan,
             workflow_get_step_diff,
             workflow_run_verify,
-            workflow_cancel_verify
+            workflow_cancel_verify,
+            workflow_auto_commit_step,
+            workflow_read_review_log,
+            workflow_write_review_log
         ])
         .build(tauri::generate_context!())
         .expect("error while building Luther Tauri application");

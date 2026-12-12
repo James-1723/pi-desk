@@ -6,6 +6,7 @@ import type {
   ReviewVerdict,
   StepReviewResult,
   StepVerifyResult,
+  WorkflowAutoCommitPayload,
   WorkflowPlan,
   WorkflowStepDiffPayload,
 } from "./types";
@@ -225,5 +226,32 @@ export async function mockClaudeReviewStep(
     reviewer: "claude-mock",
     reviewedAt: new Date().toISOString(),
     ...(options.diffStat ? { diffStat: options.diffStat } : {}),
+  };
+}
+
+/**
+ * Simulates an automatic git commit after a passing workflow step in Browser Mock mode.
+ */
+export async function mockAutoCommitStep(
+  step: PlanStep,
+  planTitle: string,
+  signal?: AbortSignal
+): Promise<WorkflowAutoCommitPayload> {
+  await delayWithAbort(180, signal);
+
+  const seed = `${planTitle}:${step.id}:${Date.now()}`;
+  let hashNum = 0x811c9dc5;
+  for (let i = 0; i < seed.length; i += 1) {
+    hashNum ^= seed.charCodeAt(i);
+    hashNum = Math.imul(hashNum, 0x01000193);
+  }
+  const shortHash = (hashNum >>> 0).toString(16).padStart(7, "0").slice(0, 7);
+
+  return {
+    committed: true,
+    commitHash: shortHash,
+    message: `chore(workflow): complete ${step.id} - ${step.title}`.slice(0, 72),
+    filesChanged: Math.max(1, step.files.length),
+    skippedReason: null,
   };
 }

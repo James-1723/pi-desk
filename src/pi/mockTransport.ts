@@ -63,6 +63,18 @@ const MOCK_MODELS: PiModel[] = [
     maxTokens: 65_536,
     cost: { input: 1.25, output: 10, cacheRead: 0.31, cacheWrite: 0 },
   },
+  {
+    id: "google/gemma-4-12b-qat",
+    name: "Gemma 4 12B (LM Studio)",
+    api: "openai-completions",
+    provider: "lmstudio",
+    baseUrl: "http://localhost:1234/v1",
+    reasoning: false,
+    input: ["text"],
+    contextWindow: 32_768,
+    maxTokens: 8_192,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  },
 ];
 
 const INITIAL_EDIT_PATCH = `--- a/src-tauri/src/pi/io.rs
@@ -902,6 +914,21 @@ export class MockTransport implements PiTransport {
           data: found,
         });
         this.emitStderr(`[mock-pi] Switched model to ${found.provider}/${found.id}`);
+        return;
+      }
+
+      case "set_thinking_level": {
+        this.thinkingLevel = cmd.level;
+        this.emit({
+          id,
+          type: "response",
+          command: "set_thinking_level",
+          success: true,
+        });
+        this.emit({
+          type: "thinking_level_changed",
+          level: cmd.level,
+        });
         return;
       }
 

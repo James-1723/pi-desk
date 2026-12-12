@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { load as loadStore } from "@tauri-apps/plugin-store";
 import { create } from "zustand";
 import {
   getMockWorkspaceFileContent,
@@ -6,6 +7,15 @@ import {
 } from "../explorer/mockWorkspace";
 import { isTauriRuntime } from "../pi/transport";
 import {
+  ACTIVE_PI_EXECUTOR_ID,
+  createUniqueExecutorId,
+  DEFAULT_WORKFLOW_EXECUTORS,
+  formatModelDescriptor,
+  normalizeExecutorList,
+  resolveStepExecutor,
+} from "../workflow/executors";
+import {
+  mockAutoCommitStep,
   mockClaudeGeneratePlan,
   mockClaudeReviewStep,
   mockGetStepDiff,
@@ -36,11 +46,15 @@ import type {
   StepExecutionRetryContext,
   StepReviewResult,
   StepVerifyResult,
+  WorkflowAutoCommitPayload,
+  WorkflowExecutorProfile,
   WorkflowPausedState,
   WorkflowPhase,
   WorkflowPlan,
   WorkflowPlanFileReadPayload,
   WorkflowPlanFileWritePayload,
+  WorkflowReviewLogEntry,
+  WorkflowReviewLogReadPayload,
   WorkflowStepDiffPayload,
   WorkflowVerifyPayload,
 } from "../workflow/types";
@@ -48,8 +62,16 @@ import { useExplorerStore } from "./useExplorerStore";
 import { usePiStore } from "./usePiStore";
 import { useSessionHistoryStore } from "./useSessionHistoryStore";
 
+const SETTINGS_STORE_FILE = "luther-settings.json";
 const MAX_RETRIES_STORAGE_KEY = "luther_workflow_max_retries";
 const AUTO_RETRY_STORAGE_KEY = "luther_workflow_auto_retry";
+const EXECUTORS_STORAGE_KEY = "luther_workflow_executors";
+const DEFAULT_EXECUTOR_STORAGE_KEY = "luther_workflow_default_executor";
+const AUTO_COMMIT_STORAGE_KEY = "luther_workflow_auto_commit";
+const STORE_EXECUTORS_KEY = "workflow_executors";
+const STORE_DEFAULT_EXECUTOR_KEY = "workflow_default_executor";
+const STORE_AUTO_COMMIT_KEY = "workflow_auto_commit";
+const MAX_REVIEW_LOG_ENTRIES = 200;
 
 function loadInitialMaxRetries(): number {
   try {
@@ -71,6 +93,81 @@ function loadInitialAutoRetry(): boolean {
   }
 }
 
+function loadInitialExecutors(): WorkflowExecutorProfile[] {
+  try {
+    const raw = window.localStorage.getItem(EXECUTORS_STORAGE_KEY);
+    if (!raw) return DEFAULT_WORKFLOW_EXECUTORS.map((item) => ({ ...item }));
+    return normalizeExecutorList(JSON.parse(raw));
+  } catch {
+    return DEFAULT_WORKFLOW_EXECUTORS.map((item) => ({ ...item }));
+  }
+}
+
+function loadInitialDefaultExecutorId(executors: WorkflowExecutorProfile[]): string {
+  try {
+    const raw = window.localStorage.getItem(DEFAULT_EXECUTOR_STORAGE_KEY)?.trim();
+    if (raw && executors.some((e) => e.id === raw)) return raw;
+  } catch {
+    // Fall back below
+  }
+  return ACTIVE_PI_EXECUTOR_ID;
+}
+
+function loadInitialAutoCommit(): boolean {
+  try {
+    return window.localStorage.getItem(AUTO_COMMIT_STORAGE_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+async function persistWorkflowSetting(key: string, value: unknown): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    const store = await loadStore(SETTINGS_STORE_FILE);
+    await store.set(key, value);
+    await store.save();
+  } catch {
+    // Non-fatal; localStorage still holds the setting
+  }
+}
+
+async function persistReviewLogFile(
+  cwd: string,
+  entries: WorkflowReviewLogEntry[]
+): Promise<void> {
+  if (!cwd) return;
+  const serialized = JSON.stringify(entries, null, 2);
+  if (isTauriRuntime()) {
+    try {
+      await invoke<string>("workflow_write_review_log", { cwd, logJson: serialized });
+    } catch {
+      // Non-fatal
+    }
+  }
+}
+
+function parseReviewLogJson(raw: string | null | undefined): WorkflowReviewLogEntry[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item): item is WorkflowReviewLogEntry => Boolean(item && typeof item === "object" && "stepId" in item))
+      .slice(0, MAX_REVIEW_LOG_ENTRIES);
+  } catch {
+    return [];
+  }
+}
+
+let tauriSettingsHydrated = false;
+let reviewLogSeq = 1;
+
+function nextReviewLogId(): string {
+  reviewLogSeq += 1;
+  return `rlog-${Date.now()}-${reviewLogSeq}`;
+}
+
 export interface RunStepOptions {
   userHint?: string;
   extraAttempts?: number;
@@ -78,6 +175,14 @@ export interface RunStepOptions {
 }
 
 export type RunStepOutcome = "passed" | "paused" | "cancelled" | "error";
+
+export interface ReviewStepOptions {
+  attempt?: number;
+  retries?: number;
+  executorId?: string;
+  executorModel?: string;
+  verifyResult?: StepVerifyResult;
+}
 
 interface WorkflowStoreState {
   cwd: string;
@@ -92,6 +197,10 @@ interface WorkflowStoreState {
   activeMaxAttempts: number;
   maxRetries: number;
   autoRetryEnabled: boolean;
+  autoCommitEnabled: boolean;
+  executors: WorkflowExecutorProfile[];
+  defaultExecutorId: string;
+  reviewLog: WorkflowReviewLogEntry[];
   runAllActive: boolean;
   pausedState: WorkflowPausedState | null;
   claudePathInfo: ClaudePathInfo | null;
@@ -106,6 +215,19 @@ interface WorkflowStoreState {
   setGoalInput: (goal: string) => void;
   setMaxRetries: (maxRetries: number) => void;
   setAutoRetryEnabled: (enabled: boolean) => void;
+  setAutoCommitEnabled: (enabled: boolean) => void;
+  setDefaultExecutorId: (executorId: string) => void;
+  addExecutor: (
+    input: Omit<WorkflowExecutorProfile, "id" | "builtIn"> & { id?: string }
+  ) => WorkflowExecutorProfile;
+  updateExecutor: (
+    id: string,
+    patch: Partial<Omit<WorkflowExecutorProfile, "id" | "builtIn">>
+  ) => void;
+  removeExecutor: (id: string) => void;
+  resetDefaultExecutors: () => void;
+  setStepExecutor: (stepId: string, executorId: string | undefined) => Promise<void>;
+  clearReviewLog: () => Promise<void>;
   setMockVerifyOutcome: (outcome: MockOutcomeMode) => void;
   setMockReviewOutcome: (outcome: MockOutcomeMode) => void;
   clearError: () => void;
@@ -122,7 +244,7 @@ interface WorkflowStoreState {
   reviewStep: (
     stepId: string,
     executionSummary?: string,
-    options?: { attempt?: number; verifyResult?: StepVerifyResult }
+    options?: ReviewStepOptions
   ) => Promise<StepReviewResult | null>;
   retryPausedStep: (userHint?: string) => Promise<void>;
   skipPausedStep: () => Promise<void>;
@@ -287,6 +409,8 @@ function isCancellationError(err: unknown): boolean {
   return /cancelled by user/i.test(formatError(err));
 }
 
+const INITIAL_EXECUTORS = loadInitialExecutors();
+
 export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
   cwd: "",
   phase: "idle",
@@ -300,6 +424,10 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
   activeMaxAttempts: 0,
   maxRetries: loadInitialMaxRetries(),
   autoRetryEnabled: loadInitialAutoRetry(),
+  autoCommitEnabled: loadInitialAutoCommit(),
+  executors: INITIAL_EXECUTORS,
+  defaultExecutorId: loadInitialDefaultExecutorId(INITIAL_EXECUTORS),
+  reviewLog: [],
   runAllActive: false,
   pausedState: null,
   claudePathInfo: null,
@@ -312,6 +440,35 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
     const trimmed = cwd.trim();
     if (!trimmed) return;
     const cwdChanged = get().cwd !== trimmed;
+
+    if (isTauriRuntime() && !tauriSettingsHydrated) {
+      tauriSettingsHydrated = true;
+      try {
+        const store = await loadStore(SETTINGS_STORE_FILE);
+        const savedExecutors = await store.get<unknown>(STORE_EXECUTORS_KEY);
+        const savedDefaultExec = await store.get<string>(STORE_DEFAULT_EXECUTOR_KEY);
+        const savedAutoCommit = await store.get<boolean>(STORE_AUTO_COMMIT_KEY);
+
+        const nextExecutors = savedExecutors
+          ? normalizeExecutorList(savedExecutors)
+          : get().executors;
+        const nextDefault =
+          typeof savedDefaultExec === "string" &&
+          nextExecutors.some((e) => e.id === savedDefaultExec)
+            ? savedDefaultExec
+            : get().defaultExecutorId;
+        const nextAutoCommit =
+          typeof savedAutoCommit === "boolean" ? savedAutoCommit : get().autoCommitEnabled;
+
+        set({
+          executors: nextExecutors,
+          defaultExecutorId: nextDefault,
+          autoCommitEnabled: nextAutoCommit,
+        });
+      } catch {
+        // Non-fatal
+      }
+    }
 
     if (cwdChanged) {
       workflowCancelRequested = true;
@@ -333,6 +490,7 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
         activeStepId: null,
         activeAttempt: 0,
         activeMaxAttempts: 0,
+        reviewLog: [],
         runAllActive: false,
         pausedState: null,
         error: null,
@@ -353,6 +511,16 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
         });
       } catch {
         set({ existingPlanDetected: false });
+      }
+      try {
+        const logRes = await invoke<WorkflowReviewLogReadPayload>("workflow_read_review_log", {
+          cwd: trimmed,
+        });
+        if (logRes.exists && logRes.content) {
+          set({ reviewLog: parseReviewLogJson(logRes.content) });
+        }
+      } catch {
+        // Non-fatal
       }
     } else {
       const mockPlan = getMockWorkspaceFileContent("PLAN.md");
@@ -409,6 +577,141 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
       // Non-fatal
     }
     set({ autoRetryEnabled: enabled });
+  },
+  setAutoCommitEnabled: (enabled: boolean) => {
+    try {
+      window.localStorage.setItem(AUTO_COMMIT_STORAGE_KEY, enabled ? "true" : "false");
+    } catch {
+      // Non-fatal
+    }
+    void persistWorkflowSetting(STORE_AUTO_COMMIT_KEY, enabled);
+    set({ autoCommitEnabled: enabled });
+  },
+  setDefaultExecutorId: (executorId: string) => {
+    const valid = get().executors.some((e) => e.id === executorId)
+      ? executorId
+      : ACTIVE_PI_EXECUTOR_ID;
+    try {
+      window.localStorage.setItem(DEFAULT_EXECUTOR_STORAGE_KEY, valid);
+    } catch {
+      // Non-fatal
+    }
+    void persistWorkflowSetting(STORE_DEFAULT_EXECUTOR_KEY, valid);
+    set({ defaultExecutorId: valid });
+  },
+  addExecutor: (input) => {
+    const current = get().executors;
+    const label = input.label.trim() || `${input.provider}/${input.modelId}` || "Custom Executor";
+    const id =
+      input.id && input.id.trim() && !current.some((e) => e.id === input.id?.trim())
+        ? input.id.trim()
+        : createUniqueExecutorId(label, current);
+    const created: WorkflowExecutorProfile = {
+      id,
+      label,
+      provider: input.provider.trim(),
+      modelId: input.modelId.trim(),
+      ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel } : {}),
+      ...(input.notes?.trim() ? { notes: input.notes.trim() } : {}),
+    };
+    const next = [...current, created];
+    try {
+      window.localStorage.setItem(EXECUTORS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Non-fatal
+    }
+    void persistWorkflowSetting(STORE_EXECUTORS_KEY, next);
+    set({ executors: next });
+    return created;
+  },
+  updateExecutor: (id, patch) => {
+    if (id === ACTIVE_PI_EXECUTOR_ID) return;
+    const next = get().executors.map((item) => {
+      if (item.id !== id) return item;
+      const updated: WorkflowExecutorProfile = {
+        ...item,
+        ...(patch.label !== undefined ? { label: patch.label.trim() || item.label } : {}),
+        ...(patch.provider !== undefined ? { provider: patch.provider.trim() } : {}),
+        ...(patch.modelId !== undefined ? { modelId: patch.modelId.trim() } : {}),
+        ...(patch.thinkingLevel !== undefined ? { thinkingLevel: patch.thinkingLevel } : {}),
+        ...(patch.notes !== undefined ? { notes: patch.notes.trim() || undefined } : {}),
+      };
+      if (!updated.thinkingLevel) delete updated.thinkingLevel;
+      if (!updated.notes) delete updated.notes;
+      return updated;
+    });
+    try {
+      window.localStorage.setItem(EXECUTORS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Non-fatal
+    }
+    void persistWorkflowSetting(STORE_EXECUTORS_KEY, next);
+    set({ executors: next });
+  },
+  removeExecutor: (id) => {
+    if (id === ACTIVE_PI_EXECUTOR_ID) return;
+    const next = get().executors.filter((item) => item.id !== id);
+    const nextDefault =
+      get().defaultExecutorId === id ? ACTIVE_PI_EXECUTOR_ID : get().defaultExecutorId;
+    try {
+      window.localStorage.setItem(EXECUTORS_STORAGE_KEY, JSON.stringify(next));
+      window.localStorage.setItem(DEFAULT_EXECUTOR_STORAGE_KEY, nextDefault);
+    } catch {
+      // Non-fatal
+    }
+    void persistWorkflowSetting(STORE_EXECUTORS_KEY, next);
+    void persistWorkflowSetting(STORE_DEFAULT_EXECUTOR_KEY, nextDefault);
+    set({ executors: next, defaultExecutorId: nextDefault });
+  },
+  resetDefaultExecutors: () => {
+    const next = DEFAULT_WORKFLOW_EXECUTORS.map((item) => ({ ...item }));
+    try {
+      window.localStorage.setItem(EXECUTORS_STORAGE_KEY, JSON.stringify(next));
+      window.localStorage.setItem(DEFAULT_EXECUTOR_STORAGE_KEY, ACTIVE_PI_EXECUTOR_ID);
+    } catch {
+      // Non-fatal
+    }
+    void persistWorkflowSetting(STORE_EXECUTORS_KEY, next);
+    void persistWorkflowSetting(STORE_DEFAULT_EXECUTOR_KEY, ACTIVE_PI_EXECUTOR_ID);
+    set({ executors: next, defaultExecutorId: ACTIVE_PI_EXECUTOR_ID });
+  },
+  setStepExecutor: async (stepId: string, executorId: string | undefined) => {
+    const { plan, cwd, phase } = get();
+    if (!plan || isBusyPhase(phase)) return;
+    const activeCwd = cwd || usePiStore.getState().cwd;
+    const normalizedExec = executorId?.trim() || undefined;
+
+    const updatedPlan: WorkflowPlan = {
+      ...plan,
+      updatedAt: new Date().toISOString(),
+      steps: plan.steps.map((s) => {
+        if (s.id !== stepId) return s;
+        const copy: PlanStep = { ...s };
+        if (normalizedExec) {
+          copy.executor = normalizedExec;
+        } else {
+          delete copy.executor;
+        }
+        return copy;
+      }),
+    };
+
+    try {
+      const { markdown, planMdPath } = await persistPlanFiles(activeCwd, updatedPlan);
+      set({
+        plan: updatedPlan,
+        planMarkdown: markdown,
+        planFilePath: planMdPath,
+        error: null,
+      });
+    } catch (err) {
+      set({ error: `Failed to update step executor: ${formatError(err)}` });
+    }
+  },
+  clearReviewLog: async () => {
+    const activeCwd = get().cwd || usePiStore.getState().cwd;
+    set({ reviewLog: [] });
+    await persistReviewLogFile(activeCwd, []);
   },
   setMockVerifyOutcome: (outcome: MockOutcomeMode) => set({ mockVerifyOutcome: outcome }),
   setMockReviewOutcome: (outcome: MockOutcomeMode) => set({ mockReviewOutcome: outcome }),
@@ -766,6 +1069,59 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
 
     workflowCancelRequested = false;
 
+    const appendReviewLog = async (
+      entry: Omit<WorkflowReviewLogEntry, "id" | "timestamp">
+    ): Promise<void> => {
+      const full: WorkflowReviewLogEntry = {
+        ...entry,
+        id: nextReviewLogId(),
+        timestamp: new Date().toISOString(),
+      };
+      const nextLog = [full, ...get().reviewLog].slice(0, MAX_REVIEW_LOG_ENTRIES);
+      set({ reviewLog: nextLog });
+      await persistReviewLogFile(activeCwd, nextLog);
+    };
+
+    // Resolve and activate this step's configured Executor (model & optional thinking level)
+    const resolvedExec = resolveStepExecutor(
+      initialStep,
+      get().executors,
+      get().defaultExecutorId,
+      piState.currentModel
+    );
+
+    if (resolvedExec.explicitModelSpec) {
+      const { provider, modelId } = resolvedExec.explicitModelSpec;
+      const curModel = usePiStore.getState().currentModel;
+      if (!curModel || curModel.provider !== provider || curModel.id !== modelId) {
+        set({
+          statusNote: `Switching Pi executor for ${stepId} → ${resolvedExec.profile.label} (${provider}/${modelId})…`,
+          error: null,
+        });
+        const switched = await usePiStore.getState().selectModel(provider, modelId);
+        if (!switched) {
+          const rpcErr = usePiStore.getState().rpcError;
+          set({
+            error: `Executor "${resolvedExec.profile.label}" (${provider}/${modelId}) failed to activate in Pi${rpcErr ? `: ${rpcErr}` : ". Check Settings or ~/.pi/agent/models.json."}`,
+            statusNote: null,
+          });
+          return "error";
+        }
+      }
+    }
+
+    if (
+      resolvedExec.profile.thinkingLevel &&
+      resolvedExec.profile.thinkingLevel !== usePiStore.getState().thinkingLevel
+    ) {
+      await usePiStore.getState().setThinkingLevel(resolvedExec.profile.thinkingLevel);
+    }
+
+    const effectiveExecutorId = resolvedExec.profile.id;
+    const effectiveExecutorModel = resolvedExec.explicitModelSpec
+      ? `${resolvedExec.explicitModelSpec.provider}/${resolvedExec.explicitModelSpec.modelId}`
+      : formatModelDescriptor(usePiStore.getState().currentModel);
+
     const persistStepPatch = async (patch: Partial<PlanStep>): Promise<WorkflowPlan | null> => {
       const latest = get().plan;
       if (!latest) return null;
@@ -990,6 +1346,18 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
               ? "timed out"
               : `exit ${currentVerifyResult.exitCode ?? "error"}`;
 
+            await appendReviewLog({
+              stepId,
+              stepTitle: stepAfterPi.title,
+              event: "verify_fail",
+              executorId: effectiveExecutorId,
+              executorModel: effectiveExecutorModel,
+              reviewer: "verify",
+              attempt: nextTotalAttempts,
+              retries: Math.max(0, nextTotalAttempts - 1),
+              summary: `Verify \`${currentVerifyResult.command}\` failed (${exitLabel}).`,
+            });
+
             if (shouldAutoRetry(attempt, maxLocalAttempts, autoRetryEnabled) && !workflowCancelRequested) {
               set({
                 statusNote: `${runAllPrefix()}${stepId} verify failed (${exitLabel}). Returning error log to Pi (${attempt + 1}/${maxLocalAttempts})…`,
@@ -1019,6 +1387,9 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
 
         const reviewResult = await get().reviewStep(stepId, executionSummary, {
           attempt: mockAttemptNumber,
+          retries: Math.max(0, nextTotalAttempts - 1),
+          executorId: effectiveExecutorId,
+          executorModel: effectiveExecutorModel,
           verifyResult: currentVerifyResult,
         });
 
@@ -1036,12 +1407,68 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
         }
 
         if (reviewResult.verdict === "PASS") {
+          let commitSuffix = "";
+          if (get().autoCommitEnabled) {
+            set({
+              statusNote: `${runAllPrefix()}${stepId} passed review. Running auto-commit…`,
+            });
+            try {
+              const latestPlanForCommit = get().plan;
+              const latestStepForCommit = latestPlanForCommit?.steps.find((s) => s.id === stepId);
+              let commitPayload: WorkflowAutoCommitPayload;
+              if (isTauriRuntime()) {
+                commitPayload = await invoke<WorkflowAutoCommitPayload>(
+                  "workflow_auto_commit_step",
+                  {
+                    cwd: activeCwd,
+                    stepId,
+                    stepTitle: latestStepForCommit?.title ?? initialStep.title,
+                    planTitle: latestPlanForCommit?.title ?? plan.title,
+                  }
+                );
+              } else {
+                activeMockAbortController = new AbortController();
+                commitPayload = await mockAutoCommitStep(
+                  latestStepForCommit ?? initialStep,
+                  latestPlanForCommit?.title ?? plan.title,
+                  activeMockAbortController.signal
+                );
+                activeMockAbortController = null;
+              }
+
+              if (commitPayload.committed && commitPayload.commitHash) {
+                await persistStepPatch({ commitHash: commitPayload.commitHash });
+                void useExplorerStore.getState().refresh();
+                await appendReviewLog({
+                  stepId,
+                  stepTitle: latestStepForCommit?.title ?? initialStep.title,
+                  event: "auto_commit",
+                  executorId: effectiveExecutorId,
+                  executorModel: effectiveExecutorModel,
+                  reviewer: "git",
+                  attempt: nextTotalAttempts,
+                  retries: Math.max(0, nextTotalAttempts - 1),
+                  summary: `${commitPayload.message} (${commitPayload.filesChanged} file${commitPayload.filesChanged === 1 ? "" : "s"})`,
+                  commitHash: commitPayload.commitHash,
+                });
+                commitSuffix = ` · committed ${commitPayload.commitHash}`;
+              } else if (commitPayload.skippedReason) {
+                commitSuffix = ` · auto-commit skipped (${commitPayload.skippedReason})`;
+              }
+            } catch (commitErr) {
+              activeMockAbortController = null;
+              set({
+                error: `Step ${stepId} passed, but auto-commit failed: ${formatError(commitErr)}`,
+              });
+            }
+          }
+
           set({
             activeStepId: null,
             activeAttempt: 0,
             activeMaxAttempts: 0,
             pausedState: null,
-            statusNote: `${runAllPrefix()}${stepId} passed${currentVerifyResult ? " verify &" : ""} Claude review (VERDICT: PASS).`,
+            statusNote: `${runAllPrefix()}${stepId} passed${currentVerifyResult ? " verify &" : ""} Claude review (${effectiveExecutorModel}${commitSuffix}).`,
           });
           return "passed";
         }
@@ -1147,7 +1574,7 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
   reviewStep: async (
     stepId: string,
     executionSummary?: string,
-    options?: { attempt?: number; verifyResult?: StepVerifyResult }
+    options?: ReviewStepOptions
   ): Promise<StepReviewResult | null> => {
     const { plan, cwd } = get();
     if (!plan) return null;
@@ -1157,6 +1584,22 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
 
     const activeCwd = cwd || usePiStore.getState().cwd;
     const verifyInfo = options?.verifyResult ?? targetStep.verifyResult;
+    const resolvedExec = resolveStepExecutor(
+      targetStep,
+      get().executors,
+      get().defaultExecutorId,
+      usePiStore.getState().currentModel
+    );
+    const executorId = options?.executorId ?? resolvedExec.profile.id;
+    const executorModel =
+      options?.executorModel ??
+      (resolvedExec.explicitModelSpec
+        ? `${resolvedExec.explicitModelSpec.provider}/${resolvedExec.explicitModelSpec.modelId}`
+        : formatModelDescriptor(usePiStore.getState().currentModel));
+    const attemptCount = Math.max(1, targetStep.attempts ?? options?.attempt ?? 1);
+    const retriesCount =
+      options?.retries !== undefined ? Math.max(0, options.retries) : Math.max(0, attemptCount - 1);
+
     set({
       phase: "reviewing",
       activeStepId: stepId,
@@ -1217,17 +1660,28 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
             ),
           reviewer: res.reviewer || "claude",
           reviewedAt: new Date().toISOString(),
+          executorId,
+          executorModel,
+          attempt: attemptCount,
+          retries: retriesCount,
           ...(diffPayload.diffStat ? { diffStat: diffPayload.diffStat } : {}),
         };
       } else {
         activeMockAbortController = new AbortController();
-        reviewResult = await mockClaudeReviewStep(targetStep, {
+        const mockReview = await mockClaudeReviewStep(targetStep, {
           outcome: get().mockReviewOutcome,
           attempt: options?.attempt ?? 1,
           diffStat: diffPayload.diffStat,
           signal: activeMockAbortController.signal,
         });
         activeMockAbortController = null;
+        reviewResult = {
+          ...mockReview,
+          executorId,
+          executorModel,
+          attempt: attemptCount,
+          retries: retriesCount,
+        };
       }
 
       const latestPlan = get().plan;
@@ -1251,10 +1705,28 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
       const { markdown, planMdPath } = await persistPlanFiles(activeCwd, updatedPlan);
       const nextPhase = derivePhaseFromPlan(updatedPlan);
 
+      const logEntry: WorkflowReviewLogEntry = {
+        id: nextReviewLogId(),
+        timestamp: reviewResult.reviewedAt,
+        stepId: targetStep.id,
+        stepTitle: targetStep.title,
+        event: reviewResult.verdict === "PASS" ? "review_pass" : "review_fail",
+        executorId,
+        executorModel,
+        reviewer: reviewResult.reviewer,
+        attempt: attemptCount,
+        retries: retriesCount,
+        verdict: reviewResult.verdict,
+        summary: reviewResult.summary,
+      };
+      const nextLog = [logEntry, ...get().reviewLog].slice(0, MAX_REVIEW_LOG_ENTRIES);
+      await persistReviewLogFile(activeCwd, nextLog);
+
       set({
         plan: updatedPlan,
         planMarkdown: markdown,
         planFilePath: planMdPath,
+        reviewLog: nextLog,
         phase: nextPhase,
         activeStepId: null,
         error: null,
@@ -1309,11 +1781,36 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
     };
 
     try {
+      const targetStep = plan.steps.find((s) => s.id === stepId);
+      const resolvedExec = resolveStepExecutor(
+        targetStep ?? {},
+        get().executors,
+        get().defaultExecutorId,
+        usePiStore.getState().currentModel
+      );
+      const attempts = Math.max(1, targetStep?.attempts ?? pausedState.attemptsUsed);
+      const logEntry: WorkflowReviewLogEntry = {
+        id: nextReviewLogId(),
+        timestamp: new Date().toISOString(),
+        stepId,
+        stepTitle: targetStep?.title ?? stepId,
+        event: "skipped",
+        executorId: resolvedExec.profile.id,
+        executorModel: resolvedExec.displayModel,
+        reviewer: "user",
+        attempt: attempts,
+        retries: Math.max(0, attempts - 1),
+        summary: `Skipped step ${stepId} after ${pausedState.attemptsUsed}/${pausedState.maxAttempts} attempts.`,
+      };
+      const nextLog = [logEntry, ...get().reviewLog].slice(0, MAX_REVIEW_LOG_ENTRIES);
+      await persistReviewLogFile(activeCwd, nextLog);
+
       const { markdown, planMdPath } = await persistPlanFiles(activeCwd, updatedPlan);
       set({
         plan: updatedPlan,
         planMarkdown: markdown,
         planFilePath: planMdPath,
+        reviewLog: nextLog,
         phase: derivePhaseFromPlan(updatedPlan),
         pausedState: null,
         activeStepId: null,
@@ -1346,11 +1843,37 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
     };
 
     try {
+      const targetStep = plan.steps.find((s) => s.id === stepId);
+      const resolvedExec = resolveStepExecutor(
+        targetStep ?? {},
+        get().executors,
+        get().defaultExecutorId,
+        usePiStore.getState().currentModel
+      );
+      const attempts = Math.max(1, targetStep?.attempts ?? pausedState.attemptsUsed);
+      const logEntry: WorkflowReviewLogEntry = {
+        id: nextReviewLogId(),
+        timestamp: new Date().toISOString(),
+        stepId,
+        stepTitle: targetStep?.title ?? stepId,
+        event: "manual_override",
+        executorId: resolvedExec.profile.id,
+        executorModel: resolvedExec.displayModel,
+        reviewer: "user",
+        attempt: attempts,
+        retries: Math.max(0, attempts - 1),
+        verdict: "PASS",
+        summary: `Manually marked step ${stepId} as passed.`,
+      };
+      const nextLog = [logEntry, ...get().reviewLog].slice(0, MAX_REVIEW_LOG_ENTRIES);
+      await persistReviewLogFile(activeCwd, nextLog);
+
       const { markdown, planMdPath } = await persistPlanFiles(activeCwd, updatedPlan);
       set({
         plan: updatedPlan,
         planMarkdown: markdown,
         planFilePath: planMdPath,
+        reviewLog: nextLog,
         phase: derivePhaseFromPlan(updatedPlan),
         pausedState: null,
         activeStepId: null,

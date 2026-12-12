@@ -153,6 +153,24 @@ pub struct WorkflowStepDiffPayload {
     pub truncated: bool,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowAutoCommitPayload {
+    pub committed: bool,
+    pub commit_hash: Option<String>,
+    pub message: String,
+    pub files_changed: usize,
+    pub skipped_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowReviewLogReadPayload {
+    pub exists: bool,
+    pub path: String,
+    pub content: Option<String>,
+}
+
 struct ActiveRunSlot {
     run_id: u64,
     cancel_tx: oneshot::Sender<()>,
@@ -1335,6 +1353,156 @@ pub async fn write_workspace_plan(
     })
 }
 
+pub async fn read_workspace_review_log(cwd: &str) -> AppResult<WorkflowReviewLogReadPayload> {
+    let root = validate_workspace_root(cwd)?;
+    let log_path = root.join(".pi-plan").join("review-log.json");
+    let path_str = log_path.to_string_lossy().into_owned();
+
+    if !log_path.is_file() {
+        return Ok(WorkflowReviewLogReadPayload {
+            exists: false,
+            path: path_str,
+            content: None,
+        });
+    }
+
+    let content = tokio::fs::read_to_string(&log_path).await?;
+    Ok(WorkflowReviewLogReadPayload {
+        exists: true,
+        path: path_str,
+        content: Some(content),
+    })
+}
+
+pub async fn write_workspace_review_log(cwd: &str, log_json: &str) -> AppResult<String> {
+    let root = validate_workspace_root(cwd)?;
+    let meta_dir = root.join(".pi-plan");
+    let log_path = meta_dir.join("review-log.json");
+
+    tokio::fs::create_dir_all(&meta_dir).await?;
+    tokio::fs::write(&log_path, log_json.as_bytes()).await?;
+    Ok(log_path.to_string_lossy().into_owned())
+}
+
+fn sanitize_commit_subject(step_id: &str, step_title: &str) -> String {
+    let clean_id = step_id.trim();
+    let clean_title: String = step_title
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let base = if clean_title.is_empty() {
+        format!("chore(workflow): complete {}", clean_id)
+    } else {
+        format!("chore(workflow): complete {} - {}", clean_id, clean_title)
+    };
+    base.chars().take(72).collect()
+}
+
+async fn run_git_checked(cwd: &Path, args: &[&str]) -> AppResult<String> {
+    let fut = Command::new("git")
+        .arg("-C")
+        .arg(cwd)
+        .args(args)
+        .kill_on_drop(true)
+        .output();
+
+    let output = timeout(Duration::from_secs(20), fut)
+        .await
+        .map_err(|_| AppError::Claude(format!("git {:?} timed out.", args)))?
+        .map_err(|e| AppError::Claude(format!("Failed to run git: {}", e)))?;
+
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let detail = if !stderr.is_empty() { stderr } else { stdout };
+        Err(AppError::Claude(format!(
+            "git {} failed: {}",
+            args.first().copied().unwrap_or("command"),
+            detail
+        )))
+    }
+}
+
+pub async fn auto_commit_step(
+    cwd: &str,
+    step_id: &str,
+    step_title: &str,
+    plan_title: &str,
+) -> AppResult<WorkflowAutoCommitPayload> {
+    let root = validate_workspace_root(cwd)?;
+    let subject = sanitize_commit_subject(step_id, step_title);
+
+    let is_repo = run_git_capture(&root, &["rev-parse", "--is-inside-work-tree"])
+        .await
+        .map(|s| s.trim() == "true")
+        .unwrap_or(false);
+
+    if !is_repo {
+        return Ok(WorkflowAutoCommitPayload {
+            committed: false,
+            commit_hash: None,
+            message: subject,
+            files_changed: 0,
+            skipped_reason: Some("Workspace is not a Git repository.".to_string()),
+        });
+    }
+
+    let status = run_git_capture(
+        &root,
+        &["status", "--porcelain", "--", ".", ":!PLAN.md", ":!.pi-plan"],
+    )
+    .await
+    .unwrap_or_default();
+
+    if status.trim().is_empty() {
+        return Ok(WorkflowAutoCommitPayload {
+            committed: false,
+            commit_hash: None,
+            message: subject,
+            files_changed: 0,
+            skipped_reason: Some("No workspace changes to commit.".to_string()),
+        });
+    }
+
+    run_git_checked(&root, &["add", "-A", "--", ".", ":!PLAN.md", ":!.pi-plan"]).await?;
+
+    let staged = run_git_capture(&root, &["diff", "--cached", "--name-only"])
+        .await
+        .unwrap_or_default();
+    let files_changed = staged.lines().filter(|l| !l.trim().is_empty()).count();
+
+    if files_changed == 0 {
+        return Ok(WorkflowAutoCommitPayload {
+            committed: false,
+            commit_hash: None,
+            message: subject,
+            files_changed: 0,
+            skipped_reason: Some("No staged changes to commit.".to_string()),
+        });
+    }
+
+    let body = format!("Plan: {}", plan_title.trim());
+    run_git_checked(&root, &["commit", "-m", &subject, "-m", &body]).await?;
+
+    let hash = run_git_capture(&root, &["rev-parse", "--short", "HEAD"])
+        .await
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    Ok(WorkflowAutoCommitPayload {
+        committed: true,
+        commit_hash: hash,
+        message: subject,
+        files_changed,
+        skipped_reason: None,
+    })
+}
+
 async fn run_git_capture(cwd: &Path, args: &[&str]) -> Option<String> {
     let fut = Command::new("git")
         .arg("-C")
@@ -1585,5 +1753,16 @@ claude is /Users/demo/.bun/bin/claude
         assert!(prompt.contains("## Verification Command Result (PASSED)"));
         assert!(prompt.contains("Command: `npm test`"));
         assert!(prompt.contains("pass 12"));
+    }
+
+    #[test]
+    fn sanitize_commit_subject_strips_newlines_and_caps_length() {
+        let subject = sanitize_commit_subject(
+            "S2",
+            "Implement executor switching\nand long description that exceeds seventy two characters easily",
+        );
+        assert!(!subject.contains('\n'));
+        assert!(subject.starts_with("chore(workflow): complete S2 - "));
+        assert!(subject.chars().count() <= 72);
     }
 }
