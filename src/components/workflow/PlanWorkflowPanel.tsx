@@ -5,13 +5,30 @@ import { useLayoutStore } from "../../store/useLayoutStore";
 import { usePiStore } from "../../store/usePiStore";
 import { useWorkflowStore } from "../../store/useWorkflowStore";
 import { useTheme } from "../../styles/theme";
-import type { PlanStep, PlanStepStatus, WorkflowPhase } from "../../workflow/types";
+import { MAX_MAX_RETRIES, MIN_MAX_RETRIES, summarizePlanProgress } from "../../workflow/retryPolicy";
+import type {
+  MockOutcomeMode,
+  PlanStep,
+  PlanStepStatus,
+  WorkflowPauseReason,
+  WorkflowPhase,
+} from "../../workflow/types";
 
 const WORKFLOW_GUIDE = [
   { step: "01", title: "Plan with Claude", detail: "Generate structured PLAN.md task checklist" },
   { step: "02", title: "Approve PLAN.md", detail: "Inspect or edit Markdown, then unlock execution" },
-  { step: "03", title: "Run Step & Review", detail: "Dispatch one step to Pi, then verify with Claude" },
+  {
+    step: "03",
+    title: "Run, Verify & Retry",
+    detail: "Execute one step or Run All with verify command, auto-retry, and Claude review",
+  },
 ] as const;
+
+const MOCK_MODE_OPTIONS: Array<{ value: MockOutcomeMode; label: string }> = [
+  { value: "pass", label: "PASS" },
+  { value: "fail_once", label: "FAIL×1" },
+  { value: "fail", label: "FAIL" },
+];
 
 function phaseBadgeText(phase: WorkflowPhase): string {
   switch (phase) {
@@ -23,8 +40,12 @@ function phaseBadgeText(phase: WorkflowPhase): string {
       return "APPROVED";
     case "executing":
       return "RUNNING";
+    case "verifying":
+      return "VERIFYING";
     case "reviewing":
       return "REVIEWING";
+    case "paused":
+      return "PAUSED";
     case "completed":
       return "DONE";
     case "error":
@@ -39,6 +60,8 @@ function stepStatusLabel(status: PlanStepStatus): string {
   switch (status) {
     case "in_progress":
       return "RUNNING";
+    case "verifying":
+      return "VERIFY";
     case "awaiting_review":
       return "REVIEW";
     case "passed":
@@ -58,6 +81,7 @@ function stepCheckboxGlyph(status: PlanStepStatus): string {
     case "passed":
       return "[x]";
     case "in_progress":
+    case "verifying":
     case "awaiting_review":
       return "[-]";
     case "failed":
@@ -67,6 +91,17 @@ function stepCheckboxGlyph(status: PlanStepStatus): string {
     case "pending":
     default:
       return "[ ]";
+  }
+}
+
+function pauseReasonLabel(reason: WorkflowPauseReason): string {
+  switch (reason) {
+    case "verify_failed":
+      return "VERIFY LIMIT";
+    case "review_failed":
+      return "REVIEW LIMIT";
+    case "pi_exited":
+      return "PI EXITED";
   }
 }
 
@@ -84,13 +119,23 @@ export function PlanWorkflowPanel() {
   const planMarkdown = useWorkflowStore((s) => s.planMarkdown);
   const existingPlanDetected = useWorkflowStore((s) => s.existingPlanDetected);
   const activeStepId = useWorkflowStore((s) => s.activeStepId);
+  const activeAttempt = useWorkflowStore((s) => s.activeAttempt);
+  const activeMaxAttempts = useWorkflowStore((s) => s.activeMaxAttempts);
+  const maxRetries = useWorkflowStore((s) => s.maxRetries);
+  const autoRetryEnabled = useWorkflowStore((s) => s.autoRetryEnabled);
+  const runAllActive = useWorkflowStore((s) => s.runAllActive);
+  const pausedState = useWorkflowStore((s) => s.pausedState);
   const claudePathInfo = useWorkflowStore((s) => s.claudePathInfo);
   const error = useWorkflowStore((s) => s.error);
   const statusNote = useWorkflowStore((s) => s.statusNote);
+  const mockVerifyOutcome = useWorkflowStore((s) => s.mockVerifyOutcome);
   const mockReviewOutcome = useWorkflowStore((s) => s.mockReviewOutcome);
 
   const refreshClaudePath = useWorkflowStore((s) => s.refreshClaudePath);
   const setGoalInput = useWorkflowStore((s) => s.setGoalInput);
+  const setMaxRetries = useWorkflowStore((s) => s.setMaxRetries);
+  const setAutoRetryEnabled = useWorkflowStore((s) => s.setAutoRetryEnabled);
+  const setMockVerifyOutcome = useWorkflowStore((s) => s.setMockVerifyOutcome);
   const setMockReviewOutcome = useWorkflowStore((s) => s.setMockReviewOutcome);
   const clearError = useWorkflowStore((s) => s.clearError);
   const generatePlan = useWorkflowStore((s) => s.generatePlan);
@@ -99,8 +144,14 @@ export function PlanWorkflowPanel() {
   const openPlanInPreview = useWorkflowStore((s) => s.openPlanInPreview);
   const approvePlan = useWorkflowStore((s) => s.approvePlan);
   const unapprovePlan = useWorkflowStore((s) => s.unapprovePlan);
+  const verifyStep = useWorkflowStore((s) => s.verifyStep);
   const runStep = useWorkflowStore((s) => s.runStep);
+  const runAllSteps = useWorkflowStore((s) => s.runAllSteps);
   const reviewStep = useWorkflowStore((s) => s.reviewStep);
+  const retryPausedStep = useWorkflowStore((s) => s.retryPausedStep);
+  const skipPausedStep = useWorkflowStore((s) => s.skipPausedStep);
+  const forcePassPausedStep = useWorkflowStore((s) => s.forcePassPausedStep);
+  const stopPausedWorkflow = useWorkflowStore((s) => s.stopPausedWorkflow);
   const cancelActiveOperation = useWorkflowStore((s) => s.cancelActiveOperation);
   const clearPlan = useWorkflowStore((s) => s.clearPlan);
 
@@ -109,8 +160,13 @@ export function PlanWorkflowPanel() {
   const [markdownError, setMarkdownError] = useState<string | null>(null);
   const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({});
   const [showReplanComposer, setShowReplanComposer] = useState(false);
+  const [retryHint, setRetryHint] = useState("");
 
-  const isBusy = phase === "planning" || phase === "executing" || phase === "reviewing";
+  const isBusy =
+    phase === "planning" ||
+    phase === "executing" ||
+    phase === "verifying" ||
+    phase === "reviewing";
   const inTauri = isTauriRuntime();
 
   useEffect(() => {
@@ -125,6 +181,12 @@ export function PlanWorkflowPanel() {
     }
   }, [plan]);
 
+  useEffect(() => {
+    if (!pausedState) {
+      setRetryHint("");
+    }
+  }, [pausedState]);
+
   const toggleStepExpanded = (stepId: string) => {
     setExpandedSteps((prev) => ({
       ...prev,
@@ -134,7 +196,15 @@ export function PlanWorkflowPanel() {
 
   const isStepExpanded = (step: PlanStep, index: number): boolean => {
     if (expandedSteps[step.id] !== undefined) return expandedSteps[step.id];
-    return index === 0 || step.status === "in_progress" || step.status === "failed" || Boolean(step.review);
+    return (
+      index === 0 ||
+      step.status === "in_progress" ||
+      step.status === "verifying" ||
+      step.status === "failed" ||
+      pausedState?.stepId === step.id ||
+      Boolean(step.verifyResult) ||
+      Boolean(step.review)
+    );
   };
 
   const handleSaveMarkdown = async () => {
@@ -157,8 +227,11 @@ export function PlanWorkflowPanel() {
     });
   };
 
-  const passedCount = plan ? plan.steps.filter((s) => s.status === "passed").length : 0;
-  const totalCount = plan ? plan.steps.length : 0;
+  const progress = plan ? summarizePlanProgress(plan.steps) : null;
+  const passedCount = progress?.passed ?? 0;
+  const skippedCount = progress?.skipped ?? 0;
+  const remainingCount = progress?.remaining ?? 0;
+  const totalCount = progress?.total ?? 0;
 
   // Theme-derived structural styling using strictly semantic tokens
   const asideBg = isSynthwave
@@ -220,7 +293,7 @@ export function PlanWorkflowPanel() {
         ? "border-status-error text-status-error bg-surface-subtle"
         : "border-rule bg-status-error text-status-error-ink";
     }
-    if (status === "in_progress" || status === "awaiting_review") {
+    if (status === "in_progress" || status === "verifying" || status === "awaiting_review") {
       return isSynthwave
         ? "border-status-running text-status-running bg-surface-subtle"
         : "border-rule bg-status-running text-status-running-ink";
@@ -234,12 +307,17 @@ export function PlanWorkflowPanel() {
         ? "border-status-success text-status-success bg-surface-raised"
         : "border-rule bg-status-success text-status-success-ink";
     }
-    if (phase === "planning" || phase === "executing" || phase === "reviewing") {
+    if (
+      phase === "planning" ||
+      phase === "executing" ||
+      phase === "verifying" ||
+      phase === "reviewing"
+    ) {
       return isSynthwave
         ? "border-status-running text-status-running bg-surface-raised theme-glow-running"
         : "border-rule bg-status-running text-status-running-ink";
     }
-    if (phase === "error") {
+    if (phase === "paused" || phase === "error") {
       return "border-status-error bg-status-error text-status-error-ink";
     }
     if (phase === "approved") {
@@ -314,9 +392,16 @@ export function PlanWorkflowPanel() {
             <div className="editorial-hairline-bar" />
           </div>
           <div className="px-4 py-2 border-b border-rule bg-surface-subtle flex items-center justify-between gap-2">
-            <span className="text-caption text-ink truncate" title={statusNote ?? undefined}>
-              {statusNote || "Working…"}
-            </span>
+            <div className="min-w-0 flex items-center gap-2">
+              {activeAttempt > 0 && activeMaxAttempts > 0 && (
+                <span className="font-mono text-[11px] px-1.5 py-0.5 rounded-control border border-rule bg-surface text-ink shrink-0">
+                  {activeAttempt}/{activeMaxAttempts}
+                </span>
+              )}
+              <span className="text-caption text-ink truncate" title={statusNote ?? undefined}>
+                {statusNote || "Working…"}
+              </span>
+            </div>
             <button
               type="button"
               onClick={() => void cancelActiveOperation()}
@@ -328,8 +413,94 @@ export function PlanWorkflowPanel() {
         </div>
       )}
 
+      {/* Retry-Limit Pause Decision Bar */}
+      {phase === "paused" && pausedState && (
+        <section
+          aria-label="Workflow paused decision bar"
+          className="shrink-0 px-4 py-3 border-b border-status-error bg-surface-subtle flex flex-col gap-2.5"
+        >
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="theme-label px-1.5 py-0.5 rounded-control border border-status-error bg-status-error text-status-error-ink shrink-0">
+                {pauseReasonLabel(pausedState.reason)}
+              </span>
+              <span className="font-mono text-label text-ink truncate">
+                {pausedState.stepId}
+              </span>
+            </div>
+            <span className="font-mono text-[11px] text-ink-muted shrink-0">
+              {pausedState.attemptsUsed}/{pausedState.maxAttempts} tries
+            </span>
+          </div>
+
+          <p className="text-caption text-ink m-0 leading-snug">{pausedState.message}</p>
+
+          {pausedState.runAllActive && (
+            <div className="text-[11px] font-mono text-ink-muted">
+              Run All paused — choosing RETRY +1, SKIP, or FORCE PASS resumes remaining steps.
+            </div>
+          )}
+
+          <input
+            type="text"
+            aria-label="Optional guidance for Pi retry"
+            value={retryHint}
+            onChange={(e) => setRetryHint(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                const hint = retryHint.trim();
+                setRetryHint("");
+                void retryPausedStep(hint || undefined);
+              }
+            }}
+            placeholder="Optional guidance for Pi on RETRY +1…"
+            className="w-full px-2.5 py-1.5 rounded-control border border-rule-strong bg-surface text-ink placeholder:text-ink-muted text-caption font-ui focus:border-ink focus-visible:outline-none"
+          />
+
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <button
+              type="button"
+              disabled={piStreaming}
+              onClick={() => {
+                const hint = retryHint.trim();
+                setRetryHint("");
+                void retryPausedStep(hint || undefined);
+              }}
+              className={`${primaryBtnClass} flex-1`}
+            >
+              RETRY +1
+            </button>
+            <button
+              type="button"
+              onClick={() => void skipPausedStep()}
+              className={secondaryBtnClass}
+              title="Mark step skipped and continue"
+            >
+              SKIP STEP
+            </button>
+            <button
+              type="button"
+              onClick={() => void forcePassPausedStep()}
+              className={secondaryBtnClass}
+              title="Mark step passed manually and continue"
+            >
+              FORCE PASS
+            </button>
+            <button
+              type="button"
+              onClick={stopPausedWorkflow}
+              className={dangerBtnClass}
+              title="Stop paused workflow"
+            >
+              STOP
+            </button>
+          </div>
+        </section>
+      )}
+
       {/* Non-busy status note */}
-      {!isBusy && statusNote && (
+      {!isBusy && phase !== "paused" && statusNote && (
         <div className="px-4 py-2 border-b border-rule bg-surface-subtle text-caption text-ink-soft leading-snug">
           {statusNote}
         </div>
@@ -353,37 +524,57 @@ export function PlanWorkflowPanel() {
         </div>
       )}
 
-      {/* Mock Mode Reviewer Toggle (Browser preview only) */}
+      {/* Mock Mode Verify & Review Toggles (Browser preview only) */}
       {!inTauri && (
-        <div className="px-4 py-1.5 border-b border-rule bg-surface flex items-center justify-between gap-2">
-          <span className="theme-label text-ink-muted">MOCK REVIEW</span>
-          <div className="flex items-center gap-1" role="group" aria-label="Mock Claude review outcome">
-            <button
-              type="button"
-              aria-pressed={mockReviewOutcome === "pass"}
-              onClick={() => setMockReviewOutcome("pass")}
-              className={`px-2 py-0.5 rounded-control border theme-label theme-interactive ${
-                mockReviewOutcome === "pass"
-                  ? isSynthwave
-                    ? "border-status-success text-status-success bg-surface-raised"
-                    : "border-ink bg-ink text-accent-ink"
-                  : "border-rule bg-surface text-ink-muted hover:text-ink"
-              }`}
-            >
-              PASS
-            </button>
-            <button
-              type="button"
-              aria-pressed={mockReviewOutcome === "fail"}
-              onClick={() => setMockReviewOutcome("fail")}
-              className={`px-2 py-0.5 rounded-control border theme-label theme-interactive ${
-                mockReviewOutcome === "fail"
-                  ? "border-status-error bg-status-error text-status-error-ink"
-                  : "border-rule bg-surface text-ink-muted hover:text-ink"
-              }`}
-            >
-              FAIL
-            </button>
+        <div className="px-4 py-1.5 border-b border-rule bg-surface flex flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="theme-label text-ink-muted">MOCK VERIFY</span>
+            <div className="flex items-center gap-1" role="group" aria-label="Mock verify command outcome">
+              {MOCK_MODE_OPTIONS.map((opt) => (
+                <button
+                  key={`verify-${opt.value}`}
+                  type="button"
+                  aria-pressed={mockVerifyOutcome === opt.value}
+                  onClick={() => setMockVerifyOutcome(opt.value)}
+                  className={`px-1.5 py-0.5 rounded-control border theme-label theme-interactive ${
+                    mockVerifyOutcome === opt.value
+                      ? opt.value === "fail"
+                        ? "border-status-error bg-status-error text-status-error-ink"
+                        : isSynthwave
+                          ? "border-status-success text-status-success bg-surface-raised"
+                          : "border-ink bg-ink text-accent-ink"
+                      : "border-rule bg-surface text-ink-muted hover:text-ink"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-2">
+            <span className="theme-label text-ink-muted">MOCK REVIEW</span>
+            <div className="flex items-center gap-1" role="group" aria-label="Mock Claude review outcome">
+              {MOCK_MODE_OPTIONS.map((opt) => (
+                <button
+                  key={`review-${opt.value}`}
+                  type="button"
+                  aria-pressed={mockReviewOutcome === opt.value}
+                  onClick={() => setMockReviewOutcome(opt.value)}
+                  className={`px-1.5 py-0.5 rounded-control border theme-label theme-interactive ${
+                    mockReviewOutcome === opt.value
+                      ? opt.value === "fail"
+                        ? "border-status-error bg-status-error text-status-error-ink"
+                        : isSynthwave
+                          ? "border-status-success text-status-success bg-surface-raised"
+                          : "border-ink bg-ink text-accent-ink"
+                      : "border-rule bg-surface text-ink-muted hover:text-ink"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
       )}
@@ -521,6 +712,7 @@ export function PlanWorkflowPanel() {
                 <div className="flex items-center justify-between gap-2">
                   <span className="theme-label text-ink-muted">
                     PLAN.MD · {passedCount}/{totalCount} PASS
+                    {skippedCount > 0 ? ` · ${skippedCount} SKIP` : ""}
                   </span>
                   <span className="font-mono text-label text-ink-muted">{plan.planner}</span>
                 </div>
@@ -587,7 +779,58 @@ export function PlanWorkflowPanel() {
                 </button>
               </div>
 
-              {/* Approval Gate Controls */}
+              {/* Auto-Retry Policy Controls */}
+              <div className="flex items-center justify-between gap-2 pt-2 border-t border-rule flex-wrap">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={autoRetryEnabled}
+                  disabled={isBusy}
+                  onClick={() => setAutoRetryEnabled(!autoRetryEnabled)}
+                  className={`px-2 py-0.5 rounded-control border theme-label theme-interactive disabled:opacity-50 ${
+                    autoRetryEnabled
+                      ? isSynthwave
+                        ? "border-status-success text-status-success bg-surface-raised"
+                        : "border-ink bg-ink text-accent-ink"
+                      : "border-rule bg-surface text-ink-muted hover:text-ink"
+                  }`}
+                  title="Automatically return failed verify or Claude review feedback to Pi"
+                >
+                  AUTO-RETRY: {autoRetryEnabled ? "ON" : "OFF"}
+                </button>
+
+                <div className="flex items-center gap-1.5">
+                  <span className="theme-label text-ink-muted">MAX RETRIES</span>
+                  <div className="inline-flex items-center border border-rule-strong rounded-control overflow-hidden">
+                    <button
+                      type="button"
+                      aria-label="Decrease max retries"
+                      disabled={isBusy || !autoRetryEnabled || maxRetries <= MIN_MAX_RETRIES}
+                      onClick={() => setMaxRetries(maxRetries - 1)}
+                      className="px-2 py-0.5 bg-surface text-ink font-mono text-caption enabled:hover:bg-ink enabled:hover:text-accent-ink disabled:text-ink-muted disabled:cursor-not-allowed theme-interactive"
+                    >
+                      −
+                    </button>
+                    <span
+                      aria-live="polite"
+                      className="px-2 py-0.5 bg-surface-subtle font-mono text-caption text-ink border-x border-rule"
+                    >
+                      {maxRetries}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="Increase max retries"
+                      disabled={isBusy || !autoRetryEnabled || maxRetries >= MAX_MAX_RETRIES}
+                      onClick={() => setMaxRetries(maxRetries + 1)}
+                      className="px-2 py-0.5 bg-surface text-ink font-mono text-caption enabled:hover:bg-ink enabled:hover:text-accent-ink disabled:text-ink-muted disabled:cursor-not-allowed theme-interactive"
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Approval Gate & Run All Controls */}
               <div className="flex items-center gap-2 flex-wrap pt-2 border-t border-rule">
                 {!plan.approved ? (
                   <button
@@ -599,14 +842,31 @@ export function PlanWorkflowPanel() {
                     APPROVE PLAN
                   </button>
                 ) : (
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => void unapprovePlan()}
-                    className={secondaryBtnClass}
-                  >
-                    EDIT DRAFT
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      disabled={isBusy || piStreaming || remainingCount === 0 || phase === "paused"}
+                      onClick={() => void runAllSteps()}
+                      className={`${primaryBtnClass} flex-1`}
+                      title="Execute all remaining steps sequentially with verify and auto-retry"
+                    >
+                      {runAllActive
+                        ? "RUNNING ALL…"
+                        : remainingCount === 0
+                          ? "ALL STEPS DONE"
+                          : passedCount > 0 || skippedCount > 0
+                            ? `RESUME ALL (${remainingCount})`
+                            : `RUN ALL (${remainingCount})`}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void unapprovePlan()}
+                      className={secondaryBtnClass}
+                    >
+                      EDIT DRAFT
+                    </button>
+                  </>
                 )}
 
                 <button
@@ -684,15 +944,23 @@ export function PlanWorkflowPanel() {
                 {plan.steps.map((step, index) => {
                   const expanded = isStepExpanded(step, index);
                   const isActiveStep = activeStepId === step.id;
-                  const canRunStep = plan.approved && !isBusy && !piStreaming;
-                  const canReviewStep = plan.approved && !isBusy && !piStreaming;
+                  const isPausedStep = phase === "paused" && pausedState?.stepId === step.id;
+                  const canRunStep = plan.approved && !isBusy && !piStreaming && phase !== "paused";
+                  const canVerifyStep =
+                    plan.approved && Boolean(step.verify?.trim()) && !isBusy && phase !== "paused";
+                  const canReviewStep =
+                    plan.approved && !isBusy && !piStreaming && phase !== "paused";
 
                   return (
                     <article
                       key={step.id}
                       aria-label={`Plan step ${step.id}: ${step.title}`}
                       className={`${cardClass} flex flex-col gap-2.5 ${
-                        isActiveStep && isSynthwave ? "border-status-running theme-glow-running" : ""
+                        isPausedStep
+                          ? "border-status-error"
+                          : isActiveStep && isSynthwave
+                            ? "border-status-running theme-glow-running"
+                            : ""
                       }`}
                     >
                       {/* Step Header Row */}
@@ -709,6 +977,14 @@ export function PlanWorkflowPanel() {
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5 flex-wrap">
                               <span className="font-mono text-label text-ink-muted">{step.id}</span>
+                              {typeof step.attempts === "number" && step.attempts > 0 && (
+                                <span
+                                  className="font-mono text-[10px] px-1 border border-rule bg-surface-subtle text-ink-muted"
+                                  title={`${step.attempts} execution attempt(s)`}
+                                >
+                                  ×{step.attempts}
+                                </span>
+                              )}
                               <span className="text-caption font-medium text-ink group-hover:text-accent theme-interactive break-words">
                                 {step.title}
                               </span>
@@ -785,12 +1061,28 @@ export function PlanWorkflowPanel() {
                               >
                                 {isActiveStep && phase === "executing"
                                   ? "RUNNING IN PI…"
-                                  : step.status === "failed"
-                                    ? "RE-RUN WITH FIXES"
-                                    : step.status === "passed"
-                                      ? "RE-RUN STEP"
-                                      : "RUN STEP"}
+                                  : isActiveStep && phase === "verifying"
+                                    ? "VERIFYING…"
+                                    : isActiveStep && phase === "reviewing"
+                                      ? "REVIEWING…"
+                                      : step.status === "failed"
+                                        ? "RE-RUN WITH FIXES"
+                                        : step.status === "passed"
+                                          ? "RE-RUN STEP"
+                                          : "RUN STEP"}
                               </button>
+
+                              {step.verify && (
+                                <button
+                                  type="button"
+                                  disabled={!canVerifyStep}
+                                  onClick={() => void verifyStep(step.id)}
+                                  className={secondaryBtnClass}
+                                  title={`Run verify command: ${step.verify}`}
+                                >
+                                  {isActiveStep && phase === "verifying" ? "VERIFYING…" : "VERIFY"}
+                                </button>
+                              )}
 
                               <button
                                 type="button"
@@ -805,6 +1097,49 @@ export function PlanWorkflowPanel() {
                           ) : (
                             <div className="text-caption text-ink-muted italic">
                               Approve PLAN.md above to unlock step execution.
+                            </div>
+                          )}
+
+                          {/* Verify Command Result Card */}
+                          {step.verifyResult && (
+                            <div
+                              className={`${subtleCardClass} flex flex-col gap-2 ${
+                                !step.verifyResult.passed
+                                  ? "border-status-error"
+                                  : isSynthwave
+                                    ? "border-status-success"
+                                    : "border-rule-strong"
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2 flex-wrap">
+                                <span
+                                  className={`theme-label px-1.5 py-0.5 rounded-control border ${
+                                    step.verifyResult.passed
+                                      ? isSynthwave
+                                        ? "border-status-success text-status-success bg-surface"
+                                        : "border-rule bg-status-success text-status-success-ink"
+                                      : "border-status-error bg-status-error text-status-error-ink"
+                                  }`}
+                                >
+                                  VERIFY: {step.verifyResult.passed ? "PASS" : "FAIL"}
+                                </span>
+                                <span className="font-mono text-[11px] text-ink-muted">
+                                  {step.verifyResult.timedOut
+                                    ? "TIMEOUT"
+                                    : `exit ${step.verifyResult.exitCode ?? "?"}`}{" "}
+                                  · {step.verifyResult.durationMs}ms
+                                </span>
+                              </div>
+
+                              <code className="font-mono text-[11px] text-ink-soft break-all">
+                                $ {step.verifyResult.command}
+                              </code>
+
+                              {step.verifyResult.output && (
+                                <pre className="m-0 p-2 rounded-control border border-rule bg-terminal-bg text-terminal-text font-mono text-[11px] max-h-40 overflow-auto whitespace-pre-wrap break-words">
+                                  {step.verifyResult.output}
+                                </pre>
+                              )}
                             </div>
                           )}
 

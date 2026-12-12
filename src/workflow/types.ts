@@ -4,19 +4,46 @@ export type WorkflowPhase =
   | "draft"
   | "approved"
   | "executing"
+  | "verifying"
   | "reviewing"
+  | "paused"
   | "completed"
   | "error";
 
 export type PlanStepStatus =
   | "pending"
   | "in_progress"
+  | "verifying"
   | "awaiting_review"
   | "passed"
   | "failed"
   | "skipped";
 
 export type ReviewVerdict = "PASS" | "FAIL";
+
+export type MockOutcomeMode = "pass" | "fail_once" | "fail";
+
+export type WorkflowPauseReason = "verify_failed" | "review_failed" | "pi_exited";
+
+export interface WorkflowPausedState {
+  stepId: string;
+  reason: WorkflowPauseReason;
+  attemptsUsed: number;
+  maxAttempts: number;
+  runAllActive: boolean;
+  message: string;
+}
+
+export interface StepVerifyResult {
+  command: string;
+  passed: boolean;
+  exitCode: number | null;
+  output: string;
+  durationMs: number;
+  timedOut?: boolean;
+  truncated?: boolean;
+  ranAt: string;
+}
 
 export interface StepReviewResult {
   verdict: ReviewVerdict;
@@ -29,6 +56,14 @@ export interface StepReviewResult {
   diffStat?: string;
 }
 
+export interface StepExecutionRetryContext {
+  attempt: number;
+  maxAttempts: number;
+  userHint?: string;
+  verifyFailure?: StepVerifyResult;
+  reviewFailure?: StepReviewResult;
+}
+
 export interface PlanStep {
   id: string;
   title: string;
@@ -38,6 +73,8 @@ export interface PlanStep {
   verify?: string;
   acceptance: string[];
   executor?: string;
+  attempts?: number;
+  verifyResult?: StepVerifyResult;
   review?: StepReviewResult;
 }
 
@@ -95,5 +132,17 @@ export interface WorkflowStepDiffPayload {
   statusSummary: string;
   diffStat: string;
   diffText: string;
+  truncated: boolean;
+}
+
+export interface WorkflowVerifyPayload {
+  command: string;
+  passed: boolean;
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  output: string;
+  durationMs: number;
+  timedOut: boolean;
   truncated: boolean;
 }

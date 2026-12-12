@@ -8,7 +8,7 @@ pub mod terminal;
 use crate::claude::{
     ClaudePathInfo, ClaudePlanPayload, ClaudeReviewPayload, ClaudeReviewRequest,
     ClaudeRuntimeState, WorkflowPlanFileReadPayload, WorkflowPlanFileWritePayload,
-    WorkflowStepDiffPayload, CUSTOM_CLAUDE_PATH_KEY,
+    WorkflowStepDiffPayload, WorkflowVerifyPayload, CUSTOM_CLAUDE_PATH_KEY,
 };
 use crate::error::{AppError, AppResult};
 use crate::explorer::{FileTreeNode, ReadFilePayload, WorkspaceWatcherState};
@@ -511,6 +511,26 @@ async fn workflow_get_step_diff(cwd: String) -> AppResult<WorkflowStepDiffPayloa
     claude::get_step_diff(&cwd).await
 }
 
+#[tauri::command]
+async fn workflow_run_verify(
+    app: AppHandle,
+    pi_state: State<'_, PiRuntimeState>,
+    claude_state: State<'_, ClaudeRuntimeState>,
+    cwd: String,
+    command: String,
+    timeout_secs: Option<u64>,
+) -> AppResult<WorkflowVerifyPayload> {
+    let merged_path = get_merged_path(&app, &pi_state).await;
+    claude_state
+        .run_verify_command(&merged_path, &cwd, &command, timeout_secs)
+        .await
+}
+
+#[tauri::command]
+async fn workflow_cancel_verify(claude_state: State<'_, ClaudeRuntimeState>) -> AppResult<bool> {
+    Ok(claude_state.cancel_verify().await)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -607,7 +627,9 @@ pub fn run() {
             claude_cancel,
             workflow_read_plan,
             workflow_write_plan,
-            workflow_get_step_diff
+            workflow_get_step_diff,
+            workflow_run_verify,
+            workflow_cancel_verify
         ])
         .build(tauri::generate_context!())
         .expect("error while building Luther Tauri application");

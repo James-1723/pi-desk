@@ -1,8 +1,11 @@
 import { formatCanonicalReviewRawOutput } from "./planCodec";
+import { resolveMockOutcome } from "./retryPolicy";
 import type {
+  MockOutcomeMode,
   PlanStep,
   ReviewVerdict,
   StepReviewResult,
+  StepVerifyResult,
   WorkflowPlan,
   WorkflowStepDiffPayload,
 } from "./types";
@@ -124,6 +127,51 @@ export function mockGetStepDiff(step: PlanStep): WorkflowStepDiffPayload {
 }
 
 /**
+ * Simulates executing a step's `verify` command in Browser Mock mode.
+ */
+export async function mockRunVerifyCommand(
+  step: PlanStep,
+  options: {
+    mode: MockOutcomeMode;
+    attempt?: number;
+    signal?: AbortSignal;
+  }
+): Promise<StepVerifyResult> {
+  const started = Date.now();
+  await delayWithAbort(380, options.signal);
+
+  const attempt = options.attempt ?? 1;
+  const resolved = resolveMockOutcome(options.mode, attempt);
+  const command = step.verify?.trim() || "npm run typecheck";
+  const targetFile = step.files[0] ?? "src/App.tsx";
+  const durationMs = Math.max(120, Date.now() - started);
+
+  if (resolved === "pass") {
+    return {
+      command,
+      passed: true,
+      exitCode: 0,
+      output: `$ ${command}\n✔ Verified ${targetFile} (attempt #${attempt}, 0 errors)`,
+      durationMs,
+      ranAt: new Date().toISOString(),
+    };
+  }
+
+  return {
+    command,
+    passed: false,
+    exitCode: 1,
+    output: [
+      `$ ${command}`,
+      `${targetFile}(42,14): error TS2322: Type 'string | undefined' is not assignable to type 'string'.`,
+      `Verify failed on attempt #${attempt} (exit code 1).`,
+    ].join("\n"),
+    durationMs,
+    ranAt: new Date().toISOString(),
+  };
+}
+
+/**
  * Simulates Claude CLI code review in Browser Mock mode, matching the
  * CODE_PROMPT format (VERDICT: PASS / FAIL, Traditional Chinese analysis,
  * English code symbols).
@@ -131,18 +179,21 @@ export function mockGetStepDiff(step: PlanStep): WorkflowStepDiffPayload {
 export async function mockClaudeReviewStep(
   step: PlanStep,
   options: {
-    outcome: "pass" | "fail";
+    outcome: MockOutcomeMode;
+    attempt?: number;
     diffStat?: string;
     signal?: AbortSignal;
   }
 ): Promise<StepReviewResult> {
   await delayWithAbort(500, options.signal);
 
-  const verdict: ReviewVerdict = options.outcome === "fail" ? "FAIL" : "PASS";
+  const attempt = options.attempt ?? 1;
+  const resolved = resolveMockOutcome(options.outcome, attempt);
+  const verdict: ReviewVerdict = resolved === "fail" ? "FAIL" : "PASS";
   const targetFile = step.files[0] ?? "src/App.tsx";
 
   if (verdict === "PASS") {
-    const summary = `步驟 ${step.id}（${step.title}）實作完整，變更範圍聚焦於 \`${targetFile}\`，符合所有驗收標準且未影響既有功能。`;
+    const summary = `步驟 ${step.id}（${step.title}）實作完整（第 ${attempt} 次嘗試），變更範圍聚焦於 \`${targetFile}\`，符合所有驗收標準且未影響既有功能。`;
     return {
       verdict: "PASS",
       summary,
@@ -155,7 +206,7 @@ export async function mockClaudeReviewStep(
     };
   }
 
-  const summary = `步驟 ${step.id} 尚有 2 項邊界條件未處理，建議修正後重新執行並審查。`;
+  const summary = `步驟 ${step.id}（第 ${attempt} 次嘗試）尚有 2 項邊界條件未處理，建議修正後重新執行並審查。`;
   const issues = [
     `\`${targetFile}\` 在輸入為空字串或中止事件觸發時未正確重置狀態。`,
     "缺少對應的錯誤提示回傳，可能導致 UI 狀態停留在進行中。",

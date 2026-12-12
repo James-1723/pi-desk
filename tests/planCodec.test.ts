@@ -237,3 +237,59 @@ test("buildStepExecutionPrompt embeds previous FAIL review feedback on re-run", 
   assert.match(prompt, /Previous Claude Review Feedback/);
   assert.match(prompt, /改由 stdin 傳送審查 prompt/);
 });
+
+test("PLAN.md round-trip preserves attempts, verifying status, and verifyResult", () => {
+  const plan = createSamplePlan();
+  plan.steps[0].attempts = 2;
+  plan.steps[0].verifyResult = {
+    command: "npm test && npm run typecheck",
+    passed: true,
+    exitCode: 0,
+    output: "pass 8\nfail 0",
+    durationMs: 412,
+    ranAt: "2026-12-12T15:05:00.000Z",
+  };
+  plan.steps[1].attempts = 3;
+  plan.steps[1].verifyResult = {
+    command: "cargo check --manifest-path src-tauri/Cargo.toml",
+    passed: false,
+    exitCode: null,
+    output: "error[E0308]: mismatched types\n... [output truncated] ...",
+    durationMs: 180000,
+    timedOut: true,
+    truncated: true,
+    ranAt: "2026-12-12T15:08:00.000Z",
+  };
+  plan.steps[2].status = "verifying";
+
+  const markdown = serializePlanToMarkdown(plan);
+  const parsed = parsePlanFromMarkdown(markdown);
+
+  assert.deepEqual(parsed, plan);
+  assert.equal(serializePlanToMarkdown(parsed), markdown);
+});
+
+test("buildStepExecutionPrompt embeds verify failure output, retry counter, and user hint", () => {
+  const plan = createSamplePlan();
+  const step = plan.steps[0];
+  const prompt = buildStepExecutionPrompt(plan, step, {
+    attempt: 2,
+    maxAttempts: 3,
+    verifyFailure: {
+      command: "npm run typecheck",
+      passed: false,
+      exitCode: 2,
+      output: "src/App.tsx(18,7): error TS2322: Type 'number' is not assignable to type 'string'.",
+      durationMs: 920,
+      ranAt: "2026-12-12T15:10:00.000Z",
+    },
+    userHint: "Keep existing props backward-compatible.",
+  });
+
+  assert.match(prompt, /Retry Attempt: 2 of 3/);
+  assert.match(prompt, /Previous Verification Failure \(MUST FIX\)/);
+  assert.match(prompt, /Command: `npm run typecheck` \(exit code 2\)/);
+  assert.match(prompt, /error TS2322/);
+  assert.match(prompt, /Additional User Guidance/);
+  assert.match(prompt, /Keep existing props backward-compatible/);
+});
