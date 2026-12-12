@@ -2,13 +2,16 @@ import type {
   PlanStep,
   PlanStepStatus,
   ReviewVerdict,
+  StepExecutionRetryContext,
   StepReviewResult,
+  StepVerifyResult,
   WorkflowPlan,
 } from "./types";
 
 const VALID_STEP_STATUSES = new Set<PlanStepStatus>([
   "pending",
   "in_progress",
+  "verifying",
   "awaiting_review",
   "passed",
   "failed",
@@ -24,6 +27,7 @@ function statusToCheckbox(status: PlanStepStatus): string {
     case "passed":
       return "x";
     case "in_progress":
+    case "verifying":
     case "awaiting_review":
       return "-";
     case "failed":
@@ -212,6 +216,9 @@ export function serializePlanToMarkdown(plan: WorkflowPlan): string {
     if (step.executor && step.executor.trim()) {
       out.push(`- **Executor**: \`${step.executor.replace(/`/g, "\\`")}\``);
     }
+    if (typeof step.attempts === "number" && Number.isFinite(step.attempts) && step.attempts >= 0) {
+      out.push(`- **Attempts**: \`${Math.floor(step.attempts)}\``);
+    }
 
     out.push("- **Description**:");
     if (step.description.trim().length > 0) {
@@ -221,6 +228,24 @@ export function serializePlanToMarkdown(plan: WorkflowPlan): string {
     if (step.acceptance.length > 0) {
       out.push("- **Acceptance**:");
       out.push(...formatIndentedBulletList(step.acceptance));
+    }
+
+    if (step.verifyResult) {
+      out.push("- **VerifyResult**:");
+      out.push(`  - **Passed**: \`${step.verifyResult.passed ? "true" : "false"}\``);
+      out.push(
+        `  - **ExitCode**: \`${step.verifyResult.exitCode === null ? "null" : String(step.verifyResult.exitCode)}\``
+      );
+      out.push(`  - **DurationMs**: \`${Math.max(0, Math.round(step.verifyResult.durationMs))}\``);
+      out.push(`  - **RanAt**: \`${step.verifyResult.ranAt}\``);
+      if (step.verifyResult.timedOut) {
+        out.push("  - **TimedOut**: `true`");
+      }
+      if (step.verifyResult.truncated) {
+        out.push("  - **Truncated**: `true`");
+      }
+      out.push(`  - **Command**: ${escapeFrontmatterValue(step.verifyResult.command)}`);
+      out.push(`  - **Output**: ${escapeFrontmatterValue(step.verifyResult.output)}`);
     }
 
     if (step.review) {
@@ -275,8 +300,10 @@ function parseStepSection(headerLine: string, bodyLines: string[], index: number
   let files: string[] = [];
   let verify: string | undefined;
   let executor: string | undefined;
+  let attempts: number | undefined;
   let description = "";
   let acceptance: string[] = [];
+  let verifyResult: StepVerifyResult | undefined;
   let review: StepReviewResult | undefined;
 
   let i = 0;
@@ -316,6 +343,16 @@ function parseStepSection(headerLine: string, bodyLines: string[], index: number
       continue;
     }
 
+    const attemptsMatch = /^-\s+\*\*Attempts\*\*:\s*(.+)$/.exec(line);
+    if (attemptsMatch) {
+      const num = Number.parseInt(unescapeBackticks(attemptsMatch[1]).trim(), 10);
+      if (Number.isFinite(num) && num >= 0) {
+        attempts = num;
+      }
+      i += 1;
+      continue;
+    }
+
     const descMatch = /^-\s+\*\*Description\*\*:\s*(.*)$/.exec(line);
     if (descMatch) {
       const collected: string[] = [];
@@ -340,6 +377,18 @@ function parseStepSection(headerLine: string, bodyLines: string[], index: number
         i += 1;
       }
       acceptance = parseIndentedBulletList(collected);
+      continue;
+    }
+
+    const verifyResultMatch = /^-\s+\*\*VerifyResult\*\*:\s*$/.exec(line);
+    if (verifyResultMatch) {
+      const collected: string[] = [];
+      i += 1;
+      while (i < bodyLines.length && !/^-\s+\*\*[A-Za-z]+\*\*:/.test(bodyLines[i])) {
+        collected.push(bodyLines[i]);
+        i += 1;
+      }
+      verifyResult = parseVerifyResultBlock(collected);
       continue;
     }
 
@@ -378,7 +427,92 @@ function parseStepSection(headerLine: string, bodyLines: string[], index: number
     ...(verify ? { verify } : {}),
     acceptance,
     ...(executor ? { executor } : {}),
+    ...(attempts !== undefined ? { attempts } : {}),
+    ...(verifyResult ? { verifyResult } : {}),
     ...(review ? { review } : {}),
+  };
+}
+
+function parseVerifyResultBlock(lines: string[]): StepVerifyResult | undefined {
+  let passed: boolean | null = null;
+  let exitCode: number | null = null;
+  let durationMs = 0;
+  let ranAt = "";
+  let timedOut = false;
+  let truncated = false;
+  let command = "";
+  let output = "";
+
+  for (const line of lines) {
+    const passedMatch = /^ {2}-\s+\*\*Passed\*\*:\s*(.+)$/.exec(line);
+    if (passedMatch) {
+      passed = unescapeBackticks(passedMatch[1]).toLowerCase() === "true";
+      continue;
+    }
+
+    const exitMatch = /^ {2}-\s+\*\*ExitCode\*\*:\s*(.+)$/.exec(line);
+    if (exitMatch) {
+      const raw = unescapeBackticks(exitMatch[1]).trim().toLowerCase();
+      if (raw === "null" || raw === "") {
+        exitCode = null;
+      } else {
+        const parsed = Number.parseInt(raw, 10);
+        exitCode = Number.isFinite(parsed) ? parsed : null;
+      }
+      continue;
+    }
+
+    const durMatch = /^ {2}-\s+\*\*DurationMs\*\*:\s*(.+)$/.exec(line);
+    if (durMatch) {
+      const parsed = Number.parseInt(unescapeBackticks(durMatch[1]).trim(), 10);
+      if (Number.isFinite(parsed) && parsed >= 0) {
+        durationMs = parsed;
+      }
+      continue;
+    }
+
+    const ranAtMatch = /^ {2}-\s+\*\*RanAt\*\*:\s*(.+)$/.exec(line);
+    if (ranAtMatch) {
+      ranAt = unescapeBackticks(ranAtMatch[1]).trim();
+      continue;
+    }
+
+    const timedOutMatch = /^ {2}-\s+\*\*TimedOut\*\*:\s*(.+)$/.exec(line);
+    if (timedOutMatch) {
+      timedOut = unescapeBackticks(timedOutMatch[1]).toLowerCase() === "true";
+      continue;
+    }
+
+    const truncatedMatch = /^ {2}-\s+\*\*Truncated\*\*:\s*(.+)$/.exec(line);
+    if (truncatedMatch) {
+      truncated = unescapeBackticks(truncatedMatch[1]).toLowerCase() === "true";
+      continue;
+    }
+
+    const cmdMatch = /^ {2}-\s+\*\*Command\*\*:\s*(.*)$/.exec(line);
+    if (cmdMatch) {
+      command = parseFrontmatterValue(cmdMatch[1]);
+      continue;
+    }
+
+    const outMatch = /^ {2}-\s+\*\*Output\*\*:\s*(.*)$/.exec(line);
+    if (outMatch) {
+      output = parseFrontmatterValue(outMatch[1]);
+      continue;
+    }
+  }
+
+  if (passed === null) return undefined;
+
+  return {
+    command,
+    passed,
+    exitCode,
+    output,
+    durationMs,
+    ...(timedOut ? { timedOut: true } : {}),
+    ...(truncated ? { truncated: true } : {}),
+    ranAt: ranAt || new Date().toISOString(),
   };
 }
 
@@ -723,17 +857,32 @@ export function parseReviewVerdictText(
 
 /**
  * Builds the focused single-step execution prompt dispatched to Pi Coding Agent.
- * Includes previous Claude review feedback automatically when re-running a failed step.
+ * Automatically embeds previous verify command failure output, Claude review feedback,
+ * and optional user guidance when retrying a failed step.
  */
-export function buildStepExecutionPrompt(plan: WorkflowPlan, step: PlanStep): string {
+export function buildStepExecutionPrompt(
+  plan: WorkflowPlan,
+  step: PlanStep,
+  retryContext?: StepExecutionRetryContext
+): string {
   const lines: string[] = [
     `Execute ONLY step ${step.id} from PLAN.md ("${plan.title}").`,
     "",
     `Overall Goal: ${plan.goal}`,
+  ];
+
+  if (retryContext && retryContext.attempt > 1) {
+    lines.push(
+      "",
+      `Retry Attempt: ${retryContext.attempt} of ${retryContext.maxAttempts} — fix the failure below without breaking previously completed work.`
+    );
+  }
+
+  lines.push(
     "",
     `## Target Step: ${step.id} — ${step.title}`,
-    step.description || "Implement the requirements for this step.",
-  ];
+    step.description || "Implement the requirements for this step."
+  );
 
   if (step.files.length > 0) {
     lines.push("", "Target files:");
@@ -750,27 +899,56 @@ export function buildStepExecutionPrompt(plan: WorkflowPlan, step: PlanStep): st
   }
 
   if (step.verify) {
-    lines.push("", `Suggested verification command: \`${step.verify}\``);
+    lines.push("", `Required verification command: \`${step.verify}\``);
   }
 
-  if (step.review && step.review.verdict === "FAIL") {
+  const verifyFailure =
+    retryContext?.verifyFailure ??
+    (step.verifyResult && !step.verifyResult.passed ? step.verifyResult : undefined);
+
+  if (verifyFailure) {
+    const exitLabel = verifyFailure.timedOut
+      ? "timed out"
+      : verifyFailure.exitCode === null
+        ? "terminated"
+        : `exit code ${verifyFailure.exitCode}`;
+    lines.push(
+      "",
+      "## Previous Verification Failure (MUST FIX)",
+      `Command: \`${verifyFailure.command}\` (${exitLabel})`,
+      "Output:",
+      "```",
+      (verifyFailure.output || "(no output captured)").trim(),
+      "```"
+    );
+  }
+
+  const reviewFailure =
+    retryContext?.reviewFailure ??
+    (step.review && step.review.verdict === "FAIL" ? step.review : undefined);
+
+  if (reviewFailure) {
     lines.push(
       "",
       "## Previous Claude Review Feedback (MUST FIX)",
-      `Summary: ${step.review.summary}`
+      `Summary: ${reviewFailure.summary}`
     );
-    if (step.review.issues.length > 0) {
+    if (reviewFailure.issues.length > 0) {
       lines.push("Issues:");
-      for (const issue of step.review.issues) {
+      for (const issue of reviewFailure.issues) {
         lines.push(`- ${issue}`);
       }
     }
-    if (step.review.fixes.length > 0) {
+    if (reviewFailure.fixes.length > 0) {
       lines.push("Requested fixes:");
-      for (const fix of step.review.fixes) {
+      for (const fix of reviewFailure.fixes) {
         lines.push(`- ${fix}`);
       }
     }
+  }
+
+  if (retryContext?.userHint && retryContext.userHint.trim()) {
+    lines.push("", "## Additional User Guidance", retryContext.userHint.trim());
   }
 
   lines.push(

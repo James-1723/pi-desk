@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::{oneshot, Mutex};
@@ -13,6 +13,10 @@ use tokio::time::timeout;
 
 pub const CUSTOM_CLAUDE_PATH_KEY: &str = "custom_claude_path";
 const CLAUDE_TIMEOUT_SECS: u64 = 180;
+const VERIFY_DEFAULT_TIMEOUT_SECS: u64 = 180;
+const VERIFY_MIN_TIMEOUT_SECS: u64 = 5;
+const VERIFY_MAX_TIMEOUT_SECS: u64 = 600;
+const MAX_VERIFY_OUTPUT_BYTES: usize = 16 * 1024;
 const MAX_DIFF_BYTES: usize = 48 * 1024;
 const ALLOWED_READONLY_TOOLS: &str = "Read,Glob,Grep,LS";
 
@@ -102,6 +106,26 @@ pub struct ClaudeReviewRequest {
     pub execution_summary: String,
     pub diff_text: String,
     pub diff_stat: String,
+    #[serde(default)]
+    pub verify_command: Option<String>,
+    #[serde(default)]
+    pub verify_passed: Option<bool>,
+    #[serde(default)]
+    pub verify_output: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowVerifyPayload {
+    pub command: String,
+    pub passed: bool,
+    pub exit_code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    pub output: String,
+    pub duration_ms: u64,
+    pub timed_out: bool,
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -137,6 +161,7 @@ struct ActiveRunSlot {
 pub struct ClaudeRuntimeState {
     next_run_id: Arc<Mutex<u64>>,
     active_run: Arc<Mutex<Option<ActiveRunSlot>>>,
+    active_verify: Arc<Mutex<Option<ActiveRunSlot>>>,
 }
 
 impl Default for ClaudeRuntimeState {
@@ -150,16 +175,222 @@ impl ClaudeRuntimeState {
         Self {
             next_run_id: Arc::new(Mutex::new(1)),
             active_run: Arc::new(Mutex::new(None)),
+            active_verify: Arc::new(Mutex::new(None)),
         }
     }
 
     pub async fn cancel_active(&self) -> bool {
-        let mut guard = self.active_run.lock().await;
+        let mut cancelled = false;
+        {
+            let mut guard = self.active_run.lock().await;
+            if let Some(slot) = guard.take() {
+                let _ = slot.cancel_tx.send(());
+                cancelled = true;
+            }
+        }
+        {
+            let mut verify_guard = self.active_verify.lock().await;
+            if let Some(slot) = verify_guard.take() {
+                let _ = slot.cancel_tx.send(());
+                cancelled = true;
+            }
+        }
+        cancelled
+    }
+
+    pub async fn cancel_verify(&self) -> bool {
+        let mut guard = self.active_verify.lock().await;
         if let Some(slot) = guard.take() {
             let _ = slot.cancel_tx.send(());
             return true;
         }
         false
+    }
+
+    async fn register_verify(&self) -> AppResult<(u64, oneshot::Receiver<()>)> {
+        let mut guard = self.active_verify.lock().await;
+        if guard.is_some() {
+            return Err(AppError::Claude(
+                "Another verification command is already running.".to_string(),
+            ));
+        }
+        let mut id_guard = self.next_run_id.lock().await;
+        let run_id = *id_guard;
+        *id_guard += 1;
+        drop(id_guard);
+
+        let (tx, rx) = oneshot::channel();
+        *guard = Some(ActiveRunSlot {
+            run_id,
+            cancel_tx: tx,
+        });
+        Ok((run_id, rx))
+    }
+
+    async fn clear_verify(&self, run_id: u64) {
+        let mut guard = self.active_verify.lock().await;
+        if guard.as_ref().is_some_and(|slot| slot.run_id == run_id) {
+            *guard = None;
+        }
+    }
+
+    pub async fn run_verify_command(
+        &self,
+        merged_path: &str,
+        cwd: &str,
+        command: &str,
+        timeout_secs: Option<u64>,
+    ) -> AppResult<WorkflowVerifyPayload> {
+        let work_dir = validate_workspace_root(cwd)?;
+        let trimmed_cmd = command.trim();
+        if trimmed_cmd.is_empty() {
+            return Err(AppError::Claude(
+                "Verification command cannot be empty.".to_string(),
+            ));
+        }
+
+        let effective_timeout = timeout_secs
+            .unwrap_or(VERIFY_DEFAULT_TIMEOUT_SECS)
+            .clamp(VERIFY_MIN_TIMEOUT_SECS, VERIFY_MAX_TIMEOUT_SECS);
+
+        let (run_id, cancel_rx) = self.register_verify().await?;
+        let result = self
+            .run_verify_inner(merged_path, &work_dir, trimmed_cmd, effective_timeout, cancel_rx)
+            .await;
+        self.clear_verify(run_id).await;
+        result
+    }
+
+    async fn run_verify_inner(
+        &self,
+        merged_path: &str,
+        work_dir: &Path,
+        command: &str,
+        timeout_secs: u64,
+        cancel_rx: oneshot::Receiver<()>,
+    ) -> AppResult<WorkflowVerifyPayload> {
+        let shell = if Path::new("/bin/zsh").is_file() {
+            "/bin/zsh"
+        } else {
+            "/bin/sh"
+        };
+
+        let started = Instant::now();
+        let mut cmd = Command::new(shell);
+        cmd.current_dir(work_dir)
+            .env("PATH", merged_path)
+            .env("CI", "1")
+            .args(["-c", command])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+
+        let mut child = cmd.spawn().map_err(|e| {
+            AppError::Claude(format!("Failed to spawn verification shell '{}': {}", shell, e))
+        })?;
+
+        let mut stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| AppError::Claude("Verify stdout handle unavailable".to_string()))?;
+        let mut stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| AppError::Claude("Verify stderr handle unavailable".to_string()))?;
+
+        let stdout_task = tokio::spawn(async move {
+            let mut buf = Vec::new();
+            let _ = stdout.read_to_end(&mut buf).await;
+            buf
+        });
+        let stderr_task = tokio::spawn(async move {
+            let mut buf = Vec::new();
+            let _ = stderr.read_to_end(&mut buf).await;
+            buf
+        });
+
+        let wait_result = tokio::select! {
+            res = timeout(Duration::from_secs(timeout_secs), child.wait()) => {
+                match res {
+                    Ok(Ok(status)) => Ok((Some(status), false)),
+                    Ok(Err(e)) => Err(AppError::Claude(format!("Verify command wait failed: {}", e))),
+                    Err(_) => {
+                        let _ = child.kill().await;
+                        let _ = child.wait().await;
+                        Ok((None, true))
+                    }
+                }
+            }
+            _ = cancel_rx => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                Err(AppError::Claude("Verification command cancelled by user.".to_string()))
+            }
+        };
+
+        let (status_opt, timed_out) = match wait_result {
+            Ok(pair) => pair,
+            Err(err) => {
+                stdout_task.abort();
+                stderr_task.abort();
+                return Err(err);
+            }
+        };
+
+        let stdout_bytes = timeout(Duration::from_secs(2), stdout_task)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default();
+        let stderr_bytes = timeout(Duration::from_secs(2), stderr_task)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default();
+
+        let duration_ms = started.elapsed().as_millis() as u64;
+        let raw_stdout = String::from_utf8_lossy(&stdout_bytes).trim_end().to_string();
+        let raw_stderr = String::from_utf8_lossy(&stderr_bytes).trim_end().to_string();
+
+        let (stdout_clean, stdout_trunc) = truncate_verify_output(&raw_stdout, MAX_VERIFY_OUTPUT_BYTES);
+        let (stderr_clean, stderr_trunc) = truncate_verify_output(&raw_stderr, MAX_VERIFY_OUTPUT_BYTES);
+
+        let mut combined = String::new();
+        if !stdout_clean.is_empty() {
+            combined.push_str(&stdout_clean);
+        }
+        if !stderr_clean.is_empty() {
+            if !combined.is_empty() {
+                combined.push_str("\n--- stderr ---\n");
+            }
+            combined.push_str(&stderr_clean);
+        }
+        if timed_out {
+            if !combined.is_empty() {
+                combined.push('\n');
+            }
+            combined.push_str(&format!(
+                "[Verification command timed out after {}s]",
+                timeout_secs
+            ));
+        }
+
+        let (output, combined_trunc) = truncate_verify_output(&combined, MAX_VERIFY_OUTPUT_BYTES);
+        let exit_code = status_opt.and_then(|s| s.code());
+        let passed = !timed_out && status_opt.is_some_and(|s| s.success());
+
+        Ok(WorkflowVerifyPayload {
+            command: command.to_string(),
+            passed,
+            exit_code,
+            stdout: stdout_clean,
+            stderr: stderr_clean,
+            output,
+            duration_ms,
+            timed_out,
+            truncated: stdout_trunc || stderr_trunc || combined_trunc,
+        })
     }
 
     async fn register_run(&self) -> AppResult<(u64, oneshot::Receiver<()>)> {
@@ -648,6 +879,35 @@ pub fn build_review_prompt(req: &ClaudeReviewRequest) -> String {
         prompt.push_str("\n\n");
     }
 
+    if let Some(verify_cmd) = req
+        .verify_command
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let status_label = match req.verify_passed {
+            Some(true) => "PASSED",
+            Some(false) => "FAILED",
+            None => "UNKNOWN",
+        };
+        prompt.push_str(&format!(
+            "## Verification Command Result ({})\nCommand: `{}`\n",
+            status_label, verify_cmd
+        ));
+        if let Some(verify_out) = req
+            .verify_output
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            prompt.push_str("```\n");
+            prompt.push_str(verify_out);
+            prompt.push_str("\n```\n\n");
+        } else {
+            prompt.push('\n');
+        }
+    }
+
     if !req.diff_stat.trim().is_empty() {
         prompt.push_str("## Workspace Diff Stat\n");
         prompt.push_str(req.diff_stat.trim());
@@ -986,6 +1246,43 @@ pub async fn review_step(
     parse_claude_review_envelope(&stdout)
 }
 
+fn truncate_verify_output(text: &str, max_bytes: usize) -> (String, bool) {
+    if text.len() <= max_bytes {
+        return (text.to_string(), false);
+    }
+    let marker = "\n... [output truncated] ...\n";
+    if max_bytes <= marker.len() + 64 {
+        let mut end = max_bytes;
+        while end > 0 && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        return (text[..end].to_string(), true);
+    }
+
+    let budget = max_bytes - marker.len();
+    let head_budget = budget / 3;
+    let tail_budget = budget - head_budget;
+
+    let mut head_end = head_budget.min(text.len());
+    while head_end > 0 && !text.is_char_boundary(head_end) {
+        head_end -= 1;
+    }
+
+    let mut tail_start = text.len().saturating_sub(tail_budget);
+    while tail_start < text.len() && !text.is_char_boundary(tail_start) {
+        tail_start += 1;
+    }
+
+    if head_end >= tail_start {
+        return (text.to_string(), false);
+    }
+
+    (
+        format!("{}{}{}", &text[..head_end], marker, &text[tail_start..]),
+        true,
+    )
+}
+
 fn validate_workspace_root(cwd: &str) -> AppResult<PathBuf> {
     let root = PathBuf::from(cwd.trim());
     if !root.is_dir() {
@@ -1254,5 +1551,39 @@ claude is /Users/demo/.bun/bin/claude
     fn parse_semver_tuple_orders_versions_descending() {
         assert!(parse_semver_tuple("v22.14.0") > parse_semver_tuple("v20.19.1"));
         assert!(parse_semver_tuple("2.1.10-beta") > parse_semver_tuple("2.1.2"));
+    }
+
+    #[test]
+    fn truncate_verify_output_preserves_head_and_tail_at_utf8_boundaries() {
+        let sample = format!("{}{}{}", "開頭錯誤\n".repeat(40), "middle\n".repeat(200), "結尾摘要 PASS");
+        let (out, truncated) = truncate_verify_output(&sample, 400);
+        assert!(truncated);
+        assert!(out.starts_with("開頭錯誤"));
+        assert!(out.contains("[output truncated]"));
+        assert!(out.ends_with("結尾摘要 PASS"));
+    }
+
+    #[test]
+    fn build_review_prompt_includes_verify_result_when_present() {
+        let req = ClaudeReviewRequest {
+            cwd: "/tmp".to_string(),
+            plan_title: "Stage 6".to_string(),
+            plan_goal: "Verify + retry".to_string(),
+            step_id: "S1".to_string(),
+            step_title: "Add verify runner".to_string(),
+            step_description: "Run verify command".to_string(),
+            step_files: vec!["src/store/useWorkflowStore.ts".to_string()],
+            step_acceptance: vec!["Exit code 0".to_string()],
+            execution_summary: "Implemented".to_string(),
+            diff_text: "+fn run() {}".to_string(),
+            diff_stat: "1 file changed".to_string(),
+            verify_command: Some("npm test".to_string()),
+            verify_passed: Some(true),
+            verify_output: Some("pass 12".to_string()),
+        };
+        let prompt = build_review_prompt(&req);
+        assert!(prompt.contains("## Verification Command Result (PASSED)"));
+        assert!(prompt.contains("Command: `npm test`"));
+        assert!(prompt.contains("pass 12"));
     }
 }
