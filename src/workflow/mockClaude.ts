@@ -70,6 +70,7 @@ export async function mockClaudeGeneratePlan(
         description: `Model the core types and validation helpers required for: ${trimmedGoal}. Keep existing interfaces backward-compatible.`,
         files: ["src/App.tsx", "src/store/useLayoutStore.ts"],
         verify: "npm run typecheck",
+        core: true,
         acceptance: [
           "TypeScript strict mode compiles with zero errors",
           "Existing component props and keyboard shortcuts remain intact",
@@ -83,6 +84,7 @@ export async function mockClaudeGeneratePlan(
           "Wire the primary execution path, handle cancellation and edge cases gracefully, and persist state updates.",
         files: ["src/store/usePiStore.ts", "src-tauri/src/pi/io.rs"],
         verify: "npm test",
+        core: true,
         acceptance: [
           "Happy path updates state deterministically without race conditions",
           "Errors surface clearly without locking the UI controls",
@@ -96,6 +98,7 @@ export async function mockClaudeGeneratePlan(
           "Render the workflow UI using semantic CSS tokens only (--surface*, --ink*, --accent*, --rule*, --status-*) so Vogue, Bauhaus, and Synthwave stay consistent.",
         files: ["src/styles/theme.ts", "README.md"],
         verify: "npm run build",
+        core: false,
         acceptance: [
           "Zero hardcoded hex colors or residual glow when switching themes",
           "Production bundle builds cleanly with zero warnings",
@@ -224,6 +227,61 @@ export async function mockClaudeReviewStep(
     fixes,
     rawOutput: formatCanonicalReviewRawOutput("FAIL", summary, issues, fixes),
     reviewer: "claude-mock",
+    reviewedAt: new Date().toISOString(),
+    ...(options.diffStat ? { diffStat: options.diffStat } : {}),
+  };
+}
+
+/**
+ * Simulates local LM Studio (verify_action.py CODE_PROMPT) review in Browser Mock mode.
+ */
+export async function mockLocalReviewStep(
+  step: PlanStep,
+  options: {
+    model: string;
+    outcome: MockOutcomeMode;
+    attempt?: number;
+    diffStat?: string;
+    signal?: AbortSignal;
+  }
+): Promise<StepReviewResult> {
+  await delayWithAbort(320, options.signal);
+
+  const attempt = options.attempt ?? 1;
+  const resolved = resolveMockOutcome(options.outcome, attempt);
+  const verdict: ReviewVerdict = resolved === "fail" ? "FAIL" : "PASS";
+  const targetFile = step.files[0] ?? "src/App.tsx";
+  const reviewer = `lmstudio-mock:${options.model || "google/gemma-4-12b-qat"}`;
+
+  if (verdict === "PASS") {
+    const summary = `本機初審通過：步驟 ${step.id}（${step.title}）對 \`${targetFile}\` 的修改結構清晰，符合驗收條件，無需升級至 Claude。`;
+    return {
+      verdict: "PASS",
+      summary,
+      issues: [],
+      fixes: [],
+      rawOutput: formatCanonicalReviewRawOutput("PASS", summary, [], []),
+      reviewer,
+      reviewedAt: new Date().toISOString(),
+      ...(options.diffStat ? { diffStat: options.diffStat } : {}),
+    };
+  }
+
+  const summary = `本機初審偵測到潛在風險（第 ${attempt} 次嘗試），建議升級至 Claude 進行深度複審。`;
+  const issues = [
+    `\`${targetFile}\` 缺少邊界狀態防呆檢查，可能於快速切換時出現競態條件。`,
+  ];
+  const fixes = [
+    `於 \`${targetFile}\` 補上狀態鎖檢查，並由 Claude 確認整體架構相容性。`,
+  ];
+
+  return {
+    verdict: "FAIL",
+    summary,
+    issues,
+    fixes,
+    rawOutput: formatCanonicalReviewRawOutput("FAIL", summary, issues, fixes),
+    reviewer,
     reviewedAt: new Date().toISOString(),
     ...(options.diffStat ? { diffStat: options.diffStat } : {}),
   };

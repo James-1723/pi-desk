@@ -213,6 +213,9 @@ export function serializePlanToMarkdown(plan: WorkflowPlan): string {
     if (step.verify && step.verify.trim()) {
       out.push(`- **Verify**: \`${step.verify.replace(/`/g, "\\`")}\``);
     }
+    if (typeof step.core === "boolean") {
+      out.push(`- **Core**: \`${step.core ? "true" : "false"}\``);
+    }
     if (step.executor && step.executor.trim()) {
       out.push(`- **Executor**: \`${step.executor.replace(/`/g, "\\`")}\``);
     }
@@ -314,6 +317,7 @@ function parseStepSection(headerLine: string, bodyLines: string[], index: number
   let explicitStatus: PlanStepStatus | null = null;
   let files: string[] = [];
   let verify: string | undefined;
+  let core: boolean | undefined;
   let executor: string | undefined;
   let attempts: number | undefined;
   let commitHash: string | undefined;
@@ -347,6 +351,15 @@ function parseStepSection(headerLine: string, bodyLines: string[], index: number
     if (verifyMatch) {
       const parsed = unescapeBackticks(verifyMatch[1]).trim();
       if (parsed) verify = parsed;
+      i += 1;
+      continue;
+    }
+
+    const coreMatch = /^-\s+\*\*Core\*\*:\s*(.+)$/.exec(line);
+    if (coreMatch) {
+      const parsed = unescapeBackticks(coreMatch[1]).trim().toLowerCase();
+      if (parsed === "true") core = true;
+      else if (parsed === "false") core = false;
       i += 1;
       continue;
     }
@@ -450,6 +463,7 @@ function parseStepSection(headerLine: string, bodyLines: string[], index: number
     files,
     ...(verify ? { verify } : {}),
     acceptance,
+    ...(typeof core === "boolean" ? { core } : {}),
     ...(executor ? { executor } : {}),
     ...(attempts !== undefined ? { attempts } : {}),
     ...(commitHash ? { commitHash } : {}),
@@ -825,6 +839,7 @@ export function normalizeClaudePlanPayload(
       : [];
     const verify =
       typeof item.verify === "string" && item.verify.trim() ? item.verify.trim() : undefined;
+    const core = typeof item.core === "boolean" ? item.core : undefined;
     const executor =
       typeof item.executor === "string" && item.executor.trim() ? item.executor.trim() : undefined;
 
@@ -836,6 +851,7 @@ export function normalizeClaudePlanPayload(
       files,
       ...(verify ? { verify } : {}),
       acceptance,
+      ...(typeof core === "boolean" ? { core } : {}),
       ...(executor ? { executor } : {}),
     };
   });

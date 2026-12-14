@@ -7,9 +7,9 @@ pub mod terminal;
 
 use crate::claude::{
     ClaudePathInfo, ClaudePlanPayload, ClaudeReviewPayload, ClaudeReviewRequest,
-    ClaudeRuntimeState, WorkflowAutoCommitPayload, WorkflowPlanFileReadPayload,
-    WorkflowPlanFileWritePayload, WorkflowReviewLogReadPayload, WorkflowStepDiffPayload,
-    WorkflowVerifyPayload, CUSTOM_CLAUDE_PATH_KEY,
+    ClaudeRuntimeState, LocalReviewRequest, WorkflowAutoCommitPayload,
+    WorkflowPlanFileReadPayload, WorkflowPlanFileWritePayload, WorkflowReviewLogReadPayload,
+    WorkflowStepDiffPayload, WorkflowVerifyPayload, CUSTOM_CLAUDE_PATH_KEY,
 };
 use crate::error::{AppError, AppResult};
 use crate::explorer::{FileTreeNode, ReadFilePayload, WorkspaceWatcherState};
@@ -489,6 +489,14 @@ async fn claude_review_step(
 }
 
 #[tauri::command]
+async fn workflow_local_review_step(
+    claude_state: State<'_, ClaudeRuntimeState>,
+    request: LocalReviewRequest,
+) -> AppResult<ClaudeReviewPayload> {
+    claude_state.run_local_review(&request).await
+}
+
+#[tauri::command]
 async fn claude_cancel(claude_state: State<'_, ClaudeRuntimeState>) -> AppResult<bool> {
     Ok(claude_state.cancel_active().await)
 }
@@ -645,6 +653,7 @@ pub fn run() {
             set_custom_claude_path,
             claude_generate_plan,
             claude_review_step,
+            workflow_local_review_step,
             claude_cancel,
             workflow_read_plan,
             workflow_write_plan,
